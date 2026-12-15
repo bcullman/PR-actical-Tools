@@ -121,7 +121,8 @@ function Format-AzDOReviewStatus {
 function Format-AzDOOutput {
     param(
         [string]$Section,
-        [object]$Record
+        [object]$Record,
+        [switch]$Unwrapped
     )
 
     if ($Section) {
@@ -140,7 +141,7 @@ function Format-AzDOOutput {
     }
 
     $style=Get-AzDOStyle
-    $width=[math]::Max(1, (Get-AzDOConsoleWidth)-1)
+    $width=if ($Unwrapped) { [math]::Max(1,$Record.PRUrl.Length) } else { [math]::Max(1,(Get-AzDOConsoleWidth)-1) }
     $urlLines=@(
         for ($i=0; $i -lt $Record.PRUrl.Length; $i+=$width) {
             $length=[math]::Min($width, $Record.PRUrl.Length-$i)
@@ -319,19 +320,247 @@ function Get-AzDOConsoleWidth {
     120
 }
 
+function Get-AzDOTextElementWidth {
+    param([string]$Text)
+
+    # Grapheme enumeration preserves combined characters; CJK and emoji use two cells.
+    $code=[char]::ConvertToUtf32($Text,0)
+    $category=[Globalization.CharUnicodeInfo]::GetUnicodeCategory($Text,0)
+    if ($category -in 'NonSpacingMark','EnclosingMark','Format') { return 0 }
+    if ($Text.Contains([char]0xfe0f) -or
+        $code -ge 0x1100 -and ($code -le 0x115f -or $code -in 0x2329,0x232a -or
+        $code -ge 0x2e80 -and $code -le 0xa4cf -and $code -ne 0x303f -or
+        $code -ge 0xac00 -and $code -le 0xd7a3 -or $code -ge 0xf900 -and $code -le 0xfaff -or
+        $code -ge 0xfe10 -and $code -le 0xfe19 -or $code -ge 0xfe30 -and $code -le 0xfe6f -or
+        $code -ge 0xff00 -and $code -le 0xff60 -or $code -ge 0xffe0 -and $code -le 0xffe6 -or
+        $code -ge 0x1f000 -and $code -le 0x1faff -or $code -ge 0x20000 -and $code -le 0x3fffd)) { return 2 }
+    1
+}
+
+function ConvertTo-AzDOWatchLines {
+    param([AllowEmptyCollection()][string[]]$Output, [int]$Width)
+
+    $width=[math]::Max(1,$Width)
+    $esc=[char]27
+    $sourceLine=0
+    foreach ($item in $Output) {
+        foreach ($original in ($item.Replace("`r",'') -split "`n")) {
+            # Content may carry colors, but never cursor movement or terminal commands.
+            $line=$original -replace '\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)',''
+            $line=$line -replace '\x1b\[(?![0-9;]*m)[0-?]*[ -/]*[@-~]',''
+            $line=$line -replace '[\x00-\x08\x0b-\x1a\x1c-\x1f\x7f]',''
+            $line=$line.Replace("`t",'    ')
+            $builder=[Text.StringBuilder]::new()
+            $style=''
+            $cells=0
+            $characterOffset=0
+            $rowStart=0
+            foreach ($token in [regex]::Matches($line,'\x1b\[[0-9;]*m|[^\x1b]+')) {
+                # Culture-sensitive comparisons can treat ESC as an ignorable character.
+                if ($token.Value.StartsWith([string]$esc,[StringComparison]::Ordinal)) {
+                    if ($token.Value -in "$esc[0m","$esc[m") { $style='' } else { $style+=$token.Value }
+                    [void]$builder.Append($token.Value)
+                    continue
+                }
+                $elements=[Globalization.StringInfo]::GetTextElementEnumerator($token.Value)
+                while ($elements.MoveNext()) {
+                    $element=$elements.GetTextElement()
+                    $elementWidth=if ($element.Length -eq 1 -and [int][char]$element[0] -lt 128) { 1 } else { Get-AzDOTextElementWidth $element }
+                    if ($cells -gt 0 -and $cells+$elementWidth -gt $width) {
+                        [pscustomobject]@{Text="$builder$esc[0m"; SourceLine=$sourceLine; CharacterOffset=$rowStart}
+                        [void]$builder.Clear()
+                        [void]$builder.Append($style)
+                        $rowStart=$characterOffset
+                        $cells=0
+                    }
+                    if ($elementWidth -le $width) { [void]$builder.Append($element) }
+                    $cells+=$elementWidth
+                    $characterOffset+=$element.Length
+                }
+            }
+            [pscustomobject]@{Text="$builder$esc[0m"; SourceLine=$sourceLine; CharacterOffset=$rowStart}
+            $sourceLine++
+        }
+    }
+}
+
+function Get-AzDOWatchAnchorOffset {
+    param([object[]]$Rows, [int]$SourceLine, [int]$CharacterOffset)
+
+    $offset=0
+    for ($index=0; $index -lt $Rows.Count; $index++) {
+        if ($Rows[$index].SourceLine -gt $SourceLine) { break }
+        if ($Rows[$index].SourceLine -eq $SourceLine -and $Rows[$index].CharacterOffset -le $CharacterOffset) {
+            $offset=$index
+        }
+    }
+    $offset
+}
+
+function Get-AzDOWatchOffset {
+    param([int]$Offset, [ConsoleKey]$Key, [int]$RowCount, [int]$Height, [ConsoleModifiers]$Modifiers=0)
+
+    $step=[math]::Max(1,$Height-1)
+    $next=switch ($Key) {
+        'UpArrow' { $Offset-1 }
+        'DownArrow' { $Offset+1 }
+        'PageUp' { $Offset-$step }
+        'PageDown' { $Offset+$step }
+        'Spacebar' { if ($Modifiers -band [ConsoleModifiers]::Shift) { $Offset-$step } else { $Offset+$step } }
+        'Home' { 0 }
+        'End' { $RowCount }
+        default { $Offset }
+    }
+    [math]::Clamp($next,0,[math]::Max(0,$RowCount-[math]::Max(1,$Height)))
+}
+
+function Format-AzDOWatchBody {
+    param([object[]]$Rows, [int]$Offset, [int]$Height)
+
+    $esc=[char]27
+    $body=[Text.StringBuilder]::new()
+    # The last row/column stay unused to prevent automatic terminal scrolling.
+    for ($row=2; $row -lt $Height-1; $row++) {
+        $index=$Offset+$row-2
+        $text=if ($index -lt $Rows.Count) { $Rows[$index].Text } else { '' }
+        [void]$body.Append("$esc[$($row+1);1H$esc[0m$text$esc[0K")
+    }
+    $body.ToString()
+}
+
+function Start-AzDOWatchSpinner {
+    param([PowerShell]$Fetch, [Threading.ManualResetEventSlim]$QuitSignal, [switch]$Quiet)
+
+    $style=Get-AzDOStyle
+    $paint={
+        param($StopSignal,$NameColor,$Dim,$Reset,[bool]$SingleFrame,$Fetch,$QuitSignal,[bool]$Quiet)
+        $esc=[char]27
+        $frames=@('⠋','⠙','⠹','⠸','⠼','⠴','⠦','⠧','⠇','⠏')
+        $index=0
+        do {
+            # The caller can be blocked in an HTTP request, so loading owns console input.
+            if (-not $SingleFrame -and $null -ne $Fetch) {
+                if (-not [Console]::IsInputRedirected) {
+                    while ([Console]::KeyAvailable) {
+                        if ([Console]::ReadKey($true).Key -eq [ConsoleKey]::Q) {
+                            $QuitSignal.Set()
+                            break
+                        }
+                    }
+                }
+                if ($QuitSignal.IsSet -and $Fetch.InvocationStateInfo.State -eq 'Running') {
+                    $stopping=$Fetch.BeginStop($null,$null)
+                    $Fetch.EndStop($stopping)
+                    break
+                }
+            }
+            try {
+                if (-not $Quiet) {
+                    $remaining=[math]::Max(1,[Console]::WindowWidth-1)
+                    $line=[Text.StringBuilder]::new()
+                    [void]$line.Append($Reset)
+                    $parts=@(
+                        @{Text='PR-ospector'; Color=$NameColor}
+                        @{Text=' | pulling PRs... '; Color=$Dim}
+                        @{Text=$frames[$index]; Color=$Reset}
+                    )
+                    foreach ($part in $parts) {
+                        if ($remaining -le 0) { break }
+                        $length=[math]::Min($remaining,$part.Text.Length)
+                        [void]$line.Append($part.Color+$part.Text.Substring(0,$length)+$Reset)
+                        $remaining-=$length
+                    }
+                    [Console]::Write("${esc}7$esc[H$line$esc[K${esc}8")
+                }
+            } catch { $Quiet=$true }
+            $index=($index+1)%$frames.Count
+            if ($SingleFrame) { break }
+        } while (-not $StopSignal.Wait(80))
+    }
+    if (-not $Quiet) { & $paint $null $style.Cyan $style.Dim $style.Reset $true $null $null $false }
+
+    $stopSignal=[Threading.ManualResetEventSlim]::new($false)
+    $runner=[PowerShell]::Create()
+    # Animation and quit monitoring run separately; retrieval keeps the caller's runspace.
+    [void]$runner.AddScript($paint.ToString()).AddArgument($stopSignal).
+        AddArgument($style.Cyan).AddArgument($style.Dim).AddArgument($style.Reset).
+        AddArgument($false).AddArgument($Fetch).AddArgument($QuitSignal).AddArgument([bool]$Quiet)
+    try {
+        $handle=$runner.BeginInvoke()
+        [pscustomobject]@{Runner=$runner; Handle=$handle; StopSignal=$stopSignal}
+    } catch {
+        $runner.Dispose()
+        $stopSignal.Dispose()
+        # The initial loading message remains useful if animation cannot start.
+    }
+}
+
+function Stop-AzDOWatchSpinner {
+    param([object]$Spinner)
+
+    if ($null -eq $Spinner) { return }
+    try {
+        $Spinner.StopSignal.Set()
+        $null=$Spinner.Runner.EndInvoke($Spinner.Handle)
+    } catch [Management.Automation.PipelineStoppedException] {
+    } finally {
+        $Spinner.Runner.Dispose()
+        $Spinner.StopSignal.Dispose()
+    }
+}
+
+function Get-AzDOWatchSnapshot {
+    param([hashtable]$PullParameters, [switch]$ShowProgress)
+
+    $spinner=$null
+    $quitSignal=[Threading.ManualResetEventSlim]::new($false)
+    # A stoppable nested invocation preserves caller-scoped modules, functions, and credentials.
+    $fetch=[PowerShell]::Create([Management.Automation.RunspaceMode]::CurrentRunspace)
+    try {
+        [void]$fetch.AddScript({ param($PullParameters) Get-AzDOPulls @PullParameters -Unwrapped *>&1 }).AddArgument($PullParameters)
+        $spinner=Start-AzDOWatchSpinner -Fetch $fetch -QuitSignal $quitSignal -Quiet:(!$ShowProgress)
+        if (-not $quitSignal.IsSet) { $records=$fetch.Invoke() }
+    } catch {
+        if (-not $quitSignal.IsSet) { throw }
+    } finally {
+        try {
+            if ($null -ne $spinner) { Stop-AzDOWatchSpinner -Spinner $spinner }
+        } finally {
+            $fetch.Dispose()
+            $quitRequested=$quitSignal.IsSet
+            $quitSignal.Dispose()
+        }
+    }
+    if ($quitRequested) { return }
+    $output=@($records | ForEach-Object {
+        if ($_ -is [Management.Automation.InformationRecord] -and
+            ([string]$_.MessageData).StartsWith("Skipping organization '",[StringComparison]::Ordinal)) { return }
+        if ($_ -is [Management.Automation.WarningRecord]) { "WARNING: $_" }
+        elseif ($_ -is [Management.Automation.ErrorRecord]) { "ERROR: $_" }
+        else { [string]$_ }
+    })
+    [pscustomobject]@{Output=[string[]]$output; LastRefresh=Get-Date}
+}
+
+function Read-AzDOWatchKey {
+    if ([Console]::KeyAvailable) { [Console]::ReadKey($true) }
+}
+
 function Write-AzDOWatchHeader {
     param(
         [datetime]$LastRefresh,
         [datetime]$NextRefresh,
-        [string]$RefreshKeyDisplay
+        [string]$RefreshKeyDisplay,
+        [string]$PositionText
     )
 
     $now=Get-Date
     $remaining=[int][math]::Ceiling(($NextRefresh-$now).TotalSeconds)
     $width=Get-AzDOConsoleWidth
+    $height=[Console]::WindowHeight
     $style=Get-AzDOStyle
     $remainingSpan=[TimeSpan]::FromSeconds([math]::Max(0, $remaining))
-    $lastRefreshText=$LastRefresh.ToString('ddd, MMMM d, yyyy h:mm:ss tt')
+    $lastRefreshText=$LastRefresh.ToString('ddd, MMM d, yyyy h:mm:ss tt')
     $remainingText=if ($remainingSpan.TotalHours -ge 1) { $remainingSpan.ToString('hh\:mm\:ss') } else { $remainingSpan.ToString('mm\:ss') }
 
     $drawableWidth=[math]::Max(1, $width-1)
@@ -345,6 +574,7 @@ function Write-AzDOWatchHeader {
         @{ Text=$RefreshKeyDisplay; Color=$style.Purple }
         @{ Text=' quit: '; Color=$style.Dim }
         @{ Text='q'; Color=$style.Purple }
+        @{ Text=" | $PositionText"; Color=$style.Dim }
     )
     $lines=@('', '')
     $row=0
@@ -379,12 +609,16 @@ function Write-AzDOWatchHeader {
         $top=[Console]::CursorTop
         [Console]::SetCursorPosition(0, 0)
         [Console]::Write($firstLine)
-        [Console]::SetCursorPosition(0, 1)
-        [Console]::Write($secondLine)
+        if ([Console]::WindowHeight -gt 1) {
+            [Console]::SetCursorPosition(0, 1)
+            [Console]::Write($secondLine)
+        }
         $left=[math]::Min($left, [math]::Max(0, [Console]::BufferWidth-1))
         $top=[math]::Min($top, [math]::Max(0, [Console]::BufferHeight-1))
         [Console]::SetCursorPosition($left, $top)
     } catch {
+        if ($width -ne (Get-AzDOConsoleWidth) -or $height -ne [Console]::WindowHeight) { return }
+        throw "Unable to update the watch toolbar: $($_.Exception.Message)"
     }
 }
 
@@ -475,8 +709,15 @@ function Invoke-AzDOWatch {
 
     $cursorVisibility=$null
     $windowTitle=$null
+    $alternateScreen=$false
+    $consoleOutputEncoding=$null
+    $esc=[char]27
 
     try {
+        $consoleOutputEncoding=[Console]::OutputEncoding
+        if ($consoleOutputEncoding.CodePage -ne 65001) {
+            [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
+        }
         try {
             $cursorVisibility=[Console]::CursorVisible
             [Console]::CursorVisible=$false
@@ -489,33 +730,84 @@ function Invoke-AzDOWatch {
         } catch {
         }
 
+        [Console]::Write("$esc[?1049h$esc[2J$esc[H")
+        $alternateScreen=$true
+        $snapshot=Get-AzDOWatchSnapshot -PullParameters $pullParameters -ShowProgress
+        if ($null -eq $snapshot) { return }
+        $nextRefresh=$snapshot.LastRefresh.AddSeconds($refreshSecondsValue)
+        $pending=$null
+        $rows=@()
+        $offset=0
+        $previousWidth=0
+        $previousHeight=0
+        $redraw=$true
+        $manualRefresh=$false
+
         while ($true) {
-            Clear-Host
-            $lastRefresh=Get-Date
-            $nextRefresh=$lastRefresh.AddSeconds($refreshSecondsValue)
-            Write-AzDOWatchHeader -LastRefresh $lastRefresh -NextRefresh $nextRefresh -RefreshKeyDisplay $refreshKeyValue
-
-            try {
-                [Console]::SetCursorPosition(0, 2)
-            } catch {
+            if ($manualRefresh -or (Get-Date) -ge $nextRefresh) {
+                $incoming=Get-AzDOWatchSnapshot -PullParameters $pullParameters -ShowProgress:$manualRefresh
+                if ($null -eq $incoming) { return }
+                $nextRefresh=$incoming.LastRefresh.AddSeconds($refreshSecondsValue)
+                if ($manualRefresh -or $offset -eq 0) {
+                    $snapshot=$incoming
+                    $pending=$null
+                    $offset=0
+                    $previousWidth=0
+                } else { $pending=$incoming }
+                $manualRefresh=$false
             }
 
-            Get-AzDOPulls @pullParameters
-
-            while ((Get-Date) -lt $nextRefresh) {
-                Write-AzDOWatchHeader -LastRefresh $lastRefresh -NextRefresh $nextRefresh -RefreshKeyDisplay $refreshKeyValue
-
-                if ([Console]::KeyAvailable) {
-                    $key=[Console]::ReadKey($true)
-
-                    if ($key.Key -eq [System.ConsoleKey]::Q) { return }
-                    if ($key.Key -eq $refreshKeyResolved) { break }
+            $width=Get-AzDOConsoleWidth
+            $height=[math]::Max(1,[Console]::WindowHeight)
+            $bodyHeight=[math]::Max(0,$height-3)
+            if ($width -ne $previousWidth -or $height -ne $previousHeight) {
+                if ($width -ne $previousWidth) {
+                    $anchor=if ($rows.Count -gt 0) { $rows[$offset] } else { $null }
+                    $rows=@(ConvertTo-AzDOWatchLines -Output $snapshot.Output -Width ([math]::Max(1,$width-1)))
+                    if ($null -ne $anchor) {
+                        $offset=Get-AzDOWatchAnchorOffset -Rows $rows -SourceLine $anchor.SourceLine -CharacterOffset $anchor.CharacterOffset
+                    }
                 }
-
-                Start-Sleep -Milliseconds 200
+                $offset=Get-AzDOWatchOffset -Offset $offset -Key NoName -RowCount $rows.Count -Height $bodyHeight
+                $previousWidth=$width
+                $previousHeight=$height
+                $redraw=$true
             }
+
+            if ($redraw) {
+                [Console]::Write("$esc[2J$esc[H")
+                [Console]::Write((Format-AzDOWatchBody -Rows $rows -Offset $offset -Height $height))
+                $redraw=$false
+            }
+            $position=if ($bodyHeight -eq 0 -or $width -lt 3) { 'Enlarge window to view PRs' } else {
+                "lines $([math]::Min($rows.Count,$offset+1))-$([math]::Min($rows.Count,$offset+$bodyHeight))/$($rows.Count)"
+            }
+            if ($null -ne $pending) { $position+=' | new results: Home or refresh' }
+            if ($height -lt 4 -or $width -lt 12) {
+                $notice=@(ConvertTo-AzDOWatchLines -Output @('Enlarge window to view PRs; q: quit') -Width ([math]::Max(1,$width-1)))
+                [Console]::Write("$esc[H$($notice[0].Text)$esc[0K")
+            } else {
+                Write-AzDOWatchHeader -LastRefresh $snapshot.LastRefresh -NextRefresh $nextRefresh -RefreshKeyDisplay $refreshKeyValue -PositionText $position
+            }
+
+            while ($null -ne ($key=Read-AzDOWatchKey)) {
+                if ($key.Key -eq [ConsoleKey]::Q) { return }
+                if ($key.Key -eq $refreshKeyResolved) { $manualRefresh=$true; break }
+                $nextOffset=Get-AzDOWatchOffset -Offset $offset -Key $key.Key -Modifiers $key.Modifiers -RowCount $rows.Count -Height $bodyHeight
+                if ($nextOffset -ne $offset) { $offset=$nextOffset; $redraw=$true }
+                if ($offset -eq 0 -and $null -ne $pending) {
+                    $snapshot=$pending
+                    $pending=$null
+                    $previousWidth=0
+                    $rows=@()
+                    $redraw=$true
+                    break
+                }
+            }
+            Start-Sleep -Milliseconds 100
         }
     } finally {
+        if ($alternateScreen) { [Console]::Write("$esc[0m$esc[?1049l") }
         if ($null -ne $cursorVisibility) {
             try {
                 [Console]::CursorVisible=$cursorVisibility
@@ -529,6 +821,7 @@ function Invoke-AzDOWatch {
             } catch {
             }
         }
+        if ($null -ne $consoleOutputEncoding) { [Console]::OutputEncoding=$consoleOutputEncoding }
     }
 }
 
@@ -1043,7 +1336,9 @@ function Get-AzDOPulls {
         [string]$Mode='Configured',
 
         [Parameter(ParameterSetName='Direct')]
-        [object[]]$Groups=@()
+        [object[]]$Groups=@(),
+
+        [switch]$Unwrapped
     )
 
     if ($PSCmdlet.ParameterSetName -eq 'ConfigPath' -and [string]::IsNullOrWhiteSpace($ConfigPath)) {
@@ -1210,7 +1505,7 @@ function Get-AzDOPulls {
         Write-Output (Format-AzDOOutput -Section $section)
 
         foreach ($record in $sectionRecords) {
-            Write-Output (Format-AzDOOutput -Record $record)
+            Write-Output (Format-AzDOOutput -Record $record -Unwrapped:$Unwrapped)
         }
     }
 }

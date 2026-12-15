@@ -148,6 +148,23 @@ When `-Org` is provided, the script uses direct parameters instead of `config.ym
 
 Watch mode requires an interactive console because it reads key presses and updates the countdown in place. Press the configured refresh key, `r` by default, to refresh immediately. Press `q` to quit. `-Watch -Mode Discover` is blocked because Discover mode can update YAML config.
 
+Watch mode keeps one toolbar pinned above a continuously scrolling PR list. Use the mouse wheel
+in Windows Terminal, Up/Down arrows, PageUp/PageDown, or Home/End to browse the list. Space also
+scrolls down one screen; Shift+Space scrolls up one screen. PR-ospector manages this scrolling;
+the terminal's history scrollbar is not used for navigating PRs. The configured refresh key takes
+precedence over a scrolling key, including Space when configured as the refresh key.
+
+At startup, `PR-ospector | pulling PRs...` appears immediately with an animated dot spinner while
+the first results are fetched. The same animation appears during manual refresh. The dashboard
+replaces it when results are ready. Watch mode temporarily uses UTF-8 console output so the dots
+render correctly, and restores the previous output encoding when it exits.
+Press `q` during loading to cancel the fetch and quit immediately, including during refresh.
+
+Resizing reflows the complete retained output and preserves your reading position. Automatic
+refreshes keep the displayed snapshot stable while you are scrolled down; Home loads the latest
+pending results, while manual refresh fetches results and returns to the top. The pulled timestamp
+describes the displayed snapshot. Quitting restores the previous shell display.
+
 ## Scheduled Discover Task
 To run Discover mode headless on a schedule, use the following to configure a scheduled task (update $repoPath as needed):
 
