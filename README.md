@@ -154,15 +154,15 @@ scrolls down one screen; Shift+Space scrolls up one screen. PR-ospector manages 
 the terminal's history scrollbar is not used for navigating PRs. The configured refresh key takes
 precedence over a scrolling key, including Space when configured as the refresh key.
 
-At startup, `PR-ospector | pulling PRs...` appears immediately with an animated dot spinner while
-the first results are fetched. The same animation appears during manual refresh. The dashboard
-replaces it when results are ready. Watch mode temporarily uses UTF-8 console output so the dots
+At startup, `PR-ospector | Loading...` appears immediately with an animated dot spinner while
+the first results are fetched. Manual and timed refreshes show `PR-ospector | Refreshing...` with
+the same animation. The dashboard replaces it when results are ready. Watch mode temporarily uses UTF-8 console output so the dots
 render correctly, and restores the previous output encoding when it exits.
 Press `q` during loading to cancel the fetch and quit immediately, including during refresh.
 
 Resizing reflows the complete retained output and preserves your reading position. Automatic
 refreshes keep the displayed snapshot stable while you are scrolled down; Home loads the latest
-pending results, while manual refresh fetches results and returns to the top. The pulled timestamp
+pending results, while manual refresh fetches results and returns to the top. The Updated timestamp
 describes the displayed snapshot. Quitting restores the previous shell display.
 
 ## Scheduled Discover Task

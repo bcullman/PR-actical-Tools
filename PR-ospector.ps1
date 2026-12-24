@@ -429,11 +429,11 @@ function Format-AzDOWatchBody {
 }
 
 function Start-AzDOWatchSpinner {
-    param([PowerShell]$Fetch, [Threading.ManualResetEventSlim]$QuitSignal, [switch]$Quiet)
+    param([PowerShell]$Fetch, [Threading.ManualResetEventSlim]$QuitSignal, [switch]$Quiet, [string]$StatusText='Refreshing...')
 
     $style=Get-AzDOStyle
     $paint={
-        param($StopSignal,$NameColor,$Dim,$Reset,[bool]$SingleFrame,$Fetch,$QuitSignal,[bool]$Quiet)
+        param($StopSignal,$NameColor,$Dim,$Reset,[bool]$SingleFrame,$Fetch,$QuitSignal,[bool]$Quiet,$StatusText)
         $esc=[char]27
         $frames=@('⠋','⠙','⠹','⠸','⠼','⠴','⠦','⠧','⠇','⠏')
         $index=0
@@ -461,7 +461,7 @@ function Start-AzDOWatchSpinner {
                     [void]$line.Append($Reset)
                     $parts=@(
                         @{Text='PR-ospector'; Color=$NameColor}
-                        @{Text=' | pulling PRs... '; Color=$Dim}
+                        @{Text=" | $StatusText "; Color=$Dim}
                         @{Text=$frames[$index]; Color=$Reset}
                     )
                     foreach ($part in $parts) {
@@ -477,14 +477,14 @@ function Start-AzDOWatchSpinner {
             if ($SingleFrame) { break }
         } while (-not $StopSignal.Wait(80))
     }
-    if (-not $Quiet) { & $paint $null $style.Cyan $style.Dim $style.Reset $true $null $null $false }
+    if (-not $Quiet) { & $paint $null $style.Cyan $style.Dim $style.Reset $true $null $null $false $StatusText }
 
     $stopSignal=[Threading.ManualResetEventSlim]::new($false)
     $runner=[PowerShell]::Create()
     # Animation and quit monitoring run separately; retrieval keeps the caller's runspace.
     [void]$runner.AddScript($paint.ToString()).AddArgument($stopSignal).
         AddArgument($style.Cyan).AddArgument($style.Dim).AddArgument($style.Reset).
-        AddArgument($false).AddArgument($Fetch).AddArgument($QuitSignal).AddArgument([bool]$Quiet)
+        AddArgument($false).AddArgument($Fetch).AddArgument($QuitSignal).AddArgument([bool]$Quiet).AddArgument($StatusText)
     try {
         $handle=$runner.BeginInvoke()
         [pscustomobject]@{Runner=$runner; Handle=$handle; StopSignal=$stopSignal}
@@ -510,7 +510,7 @@ function Stop-AzDOWatchSpinner {
 }
 
 function Get-AzDOWatchSnapshot {
-    param([hashtable]$PullParameters, [switch]$ShowProgress)
+    param([hashtable]$PullParameters, [switch]$ShowProgress, [string]$StatusText='Refreshing...')
 
     $spinner=$null
     $quitSignal=[Threading.ManualResetEventSlim]::new($false)
@@ -518,7 +518,7 @@ function Get-AzDOWatchSnapshot {
     $fetch=[PowerShell]::Create([Management.Automation.RunspaceMode]::CurrentRunspace)
     try {
         [void]$fetch.AddScript({ param($PullParameters) Get-AzDOPulls @PullParameters -Unwrapped *>&1 }).AddArgument($PullParameters)
-        $spinner=Start-AzDOWatchSpinner -Fetch $fetch -QuitSignal $quitSignal -Quiet:(!$ShowProgress)
+        $spinner=Start-AzDOWatchSpinner -Fetch $fetch -QuitSignal $quitSignal -Quiet:(!$ShowProgress) -StatusText $StatusText
         if (-not $quitSignal.IsSet) { $records=$fetch.Invoke() }
     } catch {
         if (-not $quitSignal.IsSet) { throw }
@@ -560,20 +560,21 @@ function Write-AzDOWatchHeader {
     $height=[Console]::WindowHeight
     $style=Get-AzDOStyle
     $remainingSpan=[TimeSpan]::FromSeconds([math]::Max(0, $remaining))
-    $lastRefreshText=$LastRefresh.ToString('ddd, MMM d, yyyy h:mm:ss tt')
+    $lastRefreshText=$LastRefresh.ToString('h:mm:ss tt')
     $remainingText=if ($remainingSpan.TotalHours -ge 1) { $remainingSpan.ToString('hh\:mm\:ss') } else { $remainingSpan.ToString('mm\:ss') }
 
     $drawableWidth=[math]::Max(1, $width-1)
     $segments=@(
         @{ Text='PR-ospector'; Color=$style.Cyan }
-        @{ Text=' | pulled: '; Color=$style.Dim }
+        @{ Text=' | Updated: '; Color=$style.Dim }
         @{ Text=$lastRefreshText; Color=$style.White }
-        @{ Text=' next: '; Color=$style.Dim }
+        @{ Text=' · Next: '; Color=$style.Dim }
         @{ Text=$remainingText; Color=$style.Cyan }
-        @{ Text=' | refresh: '; Color=$style.Dim }
+        @{ Text=' | ['; Color=$style.Dim }
         @{ Text=$RefreshKeyDisplay; Color=$style.Purple }
-        @{ Text=' quit: '; Color=$style.Dim }
+        @{ Text=']efresh ['; Color=$style.Dim }
         @{ Text='q'; Color=$style.Purple }
+        @{ Text=']uit'; Color=$style.Dim }
         @{ Text=" | $PositionText"; Color=$style.Dim }
     )
     $lines=@('', '')
@@ -732,7 +733,7 @@ function Invoke-AzDOWatch {
 
         [Console]::Write("$esc[?1049h$esc[2J$esc[H")
         $alternateScreen=$true
-        $snapshot=Get-AzDOWatchSnapshot -PullParameters $pullParameters -ShowProgress
+        $snapshot=Get-AzDOWatchSnapshot -PullParameters $pullParameters -ShowProgress -StatusText 'Loading...'
         if ($null -eq $snapshot) { return }
         $nextRefresh=$snapshot.LastRefresh.AddSeconds($refreshSecondsValue)
         $pending=$null
@@ -745,7 +746,7 @@ function Invoke-AzDOWatch {
 
         while ($true) {
             if ($manualRefresh -or (Get-Date) -ge $nextRefresh) {
-                $incoming=Get-AzDOWatchSnapshot -PullParameters $pullParameters -ShowProgress:$manualRefresh
+                $incoming=Get-AzDOWatchSnapshot -PullParameters $pullParameters -ShowProgress
                 if ($null -eq $incoming) { return }
                 $nextRefresh=$incoming.LastRefresh.AddSeconds($refreshSecondsValue)
                 if ($manualRefresh -or $offset -eq 0) {
