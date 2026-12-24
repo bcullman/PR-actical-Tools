@@ -27,6 +27,9 @@ param(
 
     [string]$RefreshKey,
 
+    [ValidateSet('Top', 'Bottom')]
+    [string]$ToolbarPosition = 'Bottom',
+
     [Parameter(ParameterSetName = 'Direct')]
     [object[]]$Groups = @()
 )
@@ -85,6 +88,8 @@ function Get-AzDOStyle {
         Reset="$esc[0m";
         Dim="$esc[2m";
         ClearLine="$esc[0K";
+        HeaderBackground="$esc[48;2;32;42;54m"; # #202A36
+        HeaderLabel="$esc[38;2;187;198;211m";  # #BBC6D3
         Cyan="$esc[38;2;0;255;255m";       # #00FFFF
         Purple="$esc[38;2;140;107;200m";   # #8C6BC8
         White="$esc[38;2;255;255;255m";    # #FFFFFF
@@ -122,21 +127,24 @@ function Format-AzDOOutput {
     param(
         [string]$Section,
         [object]$Record,
-        [switch]$Unwrapped
+        [switch]$Unwrapped,
+        [int]$SectionWidth
     )
 
     if ($Section) {
         $title=switch($Section) {
-            'Created' { 'CREATED' }
-            'ReviewRequested' { 'REQUESTED' }
+            'Created' { 'PRs CREATED BY ME' }
+            'ReviewRequested' { 'PRs TO REVIEW' }
             default { $Section.ToUpperInvariant() }
         }
 
         $style=Get-AzDOStyle
+        if ($SectionWidth -le 0) { $SectionWidth=[math]::Max(1,(Get-AzDOConsoleWidth)-1) }
+        $rule='─' * [math]::Max(0,$SectionWidth-$title.Length-4)
 
         return @(
-            "$($style.Cyan)$title$($style.Reset)"
-            "$($style.Cyan)$('='*$title.Length)$($style.Reset)"
+            ''
+            "$($style.Dim)── $($style.Reset)$($style.Cyan)$title$($style.Reset)$($style.Dim) $rule$($style.Reset)"
         ) -join [Environment]::NewLine
     }
 
@@ -350,6 +358,12 @@ function ConvertTo-AzDOWatchLines {
             $line=$line -replace '\x1b\[(?![0-9;]*m)[0-?]*[ -/]*[@-~]',''
             $line=$line -replace '[\x00-\x08\x0b-\x1a\x1c-\x1f\x7f]',''
             $line=$line.Replace("`t",'    ')
+            $headingText=$line -replace '\x1b\[[0-9;]*m',''
+            if ($headingText -cmatch '^── (?<Title>PRs CREATED BY ME|PRs TO REVIEW) ─*$') {
+                # Rebuild the rule at the current width instead of wrapping a retained wider rule.
+                $section=if ($Matches.Title -ceq 'PRs CREATED BY ME') { 'Created' } else { 'ReviewRequested' }
+                $line=(Format-AzDOOutput -Section $section -SectionWidth $width).TrimStart([char[]]"`r`n")
+            }
             $builder=[Text.StringBuilder]::new()
             $style=''
             $cells=0
@@ -414,14 +428,30 @@ function Get-AzDOWatchOffset {
     [math]::Clamp($next,0,[math]::Max(0,$RowCount-[math]::Max(1,$Height)))
 }
 
+function Get-AzDOWatchLayout {
+    param([int]$Height, [ValidateSet('Top','Bottom')][string]$ToolbarPosition='Bottom')
+
+    $height=[math]::Max(1,$Height)
+    $bottom=$ToolbarPosition -eq 'Bottom'
+    $reservedRows=if ($bottom) { 2 } else { 3 }
+    [pscustomobject]@{
+        BodyTop=$(if ($bottom) { 0 } else { 2 })
+        BodyHeight=[math]::Max(0,$height-$reservedRows)
+        ToolbarRow=$(if ($bottom) { $height-1 } else { 0 })
+        OverflowRow=$(if ($bottom) { [math]::Max(0,$height-2) } else { [math]::Min(1,[math]::Max(0,$height-2)) })
+    }
+}
+
 function Format-AzDOWatchBody {
-    param([object[]]$Rows, [int]$Offset, [int]$Height)
+    param([object[]]$Rows, [int]$Offset, [int]$Height, [ValidateSet('Top','Bottom')][string]$ToolbarPosition='Bottom')
 
     $esc=[char]27
     $body=[Text.StringBuilder]::new()
-    # The last row/column stay unused to prevent automatic terminal scrolling.
-    for ($row=2; $row -lt $Height-1; $row++) {
-        $index=$Offset+$row-2
+    $layout=Get-AzDOWatchLayout -Height $Height -ToolbarPosition $ToolbarPosition
+    # Keep content out of the toolbar rows; all rendered lines leave the final column unused.
+    for ($bodyRow=0; $bodyRow -lt $layout.BodyHeight; $bodyRow++) {
+        $row=$layout.BodyTop+$bodyRow
+        $index=$Offset+$bodyRow
         $text=if ($index -lt $Rows.Count) { $Rows[$index].Text } else { '' }
         [void]$body.Append("$esc[$($row+1);1H$esc[0m$text$esc[0K")
     }
@@ -429,11 +459,17 @@ function Format-AzDOWatchBody {
 }
 
 function Start-AzDOWatchSpinner {
-    param([PowerShell]$Fetch, [Threading.ManualResetEventSlim]$QuitSignal, [switch]$Quiet, [string]$StatusText='Refreshing...')
+    param(
+        [PowerShell]$Fetch,
+        [Threading.ManualResetEventSlim]$QuitSignal,
+        [switch]$Quiet,
+        [string]$StatusText='Refreshing...',
+        [ValidateSet('Top','Bottom')][string]$ToolbarPosition='Bottom'
+    )
 
     $style=Get-AzDOStyle
     $paint={
-        param($StopSignal,$NameColor,$Dim,$Reset,[bool]$SingleFrame,$Fetch,$QuitSignal,[bool]$Quiet,$StatusText)
+        param($StopSignal,$NameColor,$LabelColor,$Reset,[bool]$SingleFrame,$Fetch,$QuitSignal,[bool]$Quiet,$StatusText,$Background,$ToolbarPosition)
         $esc=[char]27
         $frames=@('⠋','⠙','⠹','⠸','⠼','⠴','⠦','⠧','⠇','⠏')
         $index=0
@@ -461,33 +497,39 @@ function Start-AzDOWatchSpinner {
                     [void]$line.Append($Reset)
                     $parts=@(
                         @{Text='PR-ospector'; Color=$NameColor}
-                        @{Text=" | $StatusText "; Color=$Dim}
-                        @{Text=$frames[$index]; Color=$Reset}
+                        @{Text=" | $StatusText "; Color=$LabelColor}
+                        @{Text=$frames[$index]; Color=''}
                     )
                     foreach ($part in $parts) {
                         if ($remaining -le 0) { break }
                         $length=[math]::Min($remaining,$part.Text.Length)
-                        [void]$line.Append($part.Color+$part.Text.Substring(0,$length)+$Reset)
+                        [void]$line.Append($Background+$part.Color+$part.Text.Substring(0,$length)+$Reset)
                         $remaining-=$length
                     }
-                    [Console]::Write("${esc}7$esc[H$line$esc[K${esc}8")
+                    [void]$line.Append($Background+(' '*$remaining)+$Reset)
+                    $toolbarRow=if ($ToolbarPosition -eq 'Bottom') { [math]::Max(0,[Console]::WindowHeight-1) } else { 0 }
+                    [Console]::Write("${esc}7$esc[$($toolbarRow+1);1H$line$esc[K${esc}8")
                 }
             } catch { $Quiet=$true }
             $index=($index+1)%$frames.Count
             if ($SingleFrame) { break }
         } while (-not $StopSignal.Wait(80))
     }
-    if (-not $Quiet) { & $paint $null $style.Cyan $style.Dim $style.Reset $true $null $null $false $StatusText }
+    if (-not $Quiet) { & $paint $null $style.Cyan $style.HeaderLabel $style.Reset $true $null $null $false $StatusText $style.HeaderBackground $ToolbarPosition }
 
     $stopSignal=[Threading.ManualResetEventSlim]::new($false)
     $runner=[PowerShell]::Create()
     # Animation and quit monitoring run separately; retrieval keeps the caller's runspace.
     [void]$runner.AddScript($paint.ToString()).AddArgument($stopSignal).
-        AddArgument($style.Cyan).AddArgument($style.Dim).AddArgument($style.Reset).
-        AddArgument($false).AddArgument($Fetch).AddArgument($QuitSignal).AddArgument([bool]$Quiet).AddArgument($StatusText)
+        AddArgument($style.Cyan).AddArgument($style.HeaderLabel).AddArgument($style.Reset).
+        AddArgument($false).AddArgument($Fetch).AddArgument($QuitSignal).AddArgument([bool]$Quiet).
+        AddArgument($StatusText).AddArgument($style.HeaderBackground).AddArgument($ToolbarPosition)
     try {
         $handle=$runner.BeginInvoke()
-        [pscustomobject]@{Runner=$runner; Handle=$handle; StopSignal=$stopSignal}
+        [pscustomobject]@{
+            Runner=$runner; Handle=$handle; StopSignal=$stopSignal
+            ToolbarPosition=$ToolbarPosition; Visible=(-not $Quiet)
+        }
     } catch {
         $runner.Dispose()
         $stopSignal.Dispose()
@@ -504,13 +546,27 @@ function Stop-AzDOWatchSpinner {
         $null=$Spinner.Runner.EndInvoke($Spinner.Handle)
     } catch [Management.Automation.PipelineStoppedException] {
     } finally {
+        try {
+            if ($Spinner.Visible) {
+                # Erase only after the worker has stopped so it cannot repaint the loading row.
+                $esc=[char]27
+                $row=(Get-AzDOWatchLayout -Height ([Console]::WindowHeight) -ToolbarPosition $Spinner.ToolbarPosition).ToolbarRow
+                [Console]::Write("${esc}7$esc[$($row+1);1H$esc[0m$esc[2K${esc}8")
+            }
+        } catch {
+        }
         $Spinner.Runner.Dispose()
         $Spinner.StopSignal.Dispose()
     }
 }
 
 function Get-AzDOWatchSnapshot {
-    param([hashtable]$PullParameters, [switch]$ShowProgress, [string]$StatusText='Refreshing...')
+    param(
+        [hashtable]$PullParameters,
+        [switch]$ShowProgress,
+        [string]$StatusText='Refreshing...',
+        [ValidateSet('Top','Bottom')][string]$ToolbarPosition='Bottom'
+    )
 
     $spinner=$null
     $quitSignal=[Threading.ManualResetEventSlim]::new($false)
@@ -518,7 +574,7 @@ function Get-AzDOWatchSnapshot {
     $fetch=[PowerShell]::Create([Management.Automation.RunspaceMode]::CurrentRunspace)
     try {
         [void]$fetch.AddScript({ param($PullParameters) Get-AzDOPulls @PullParameters -Unwrapped *>&1 }).AddArgument($PullParameters)
-        $spinner=Start-AzDOWatchSpinner -Fetch $fetch -QuitSignal $quitSignal -Quiet:(!$ShowProgress) -StatusText $StatusText
+        $spinner=Start-AzDOWatchSpinner -Fetch $fetch -QuitSignal $quitSignal -Quiet:(!$ShowProgress) -StatusText $StatusText -ToolbarPosition $ToolbarPosition
         if (-not $quitSignal.IsSet) { $records=$fetch.Invoke() }
     } catch {
         if (-not $quitSignal.IsSet) { throw }
@@ -551,7 +607,8 @@ function Write-AzDOWatchHeader {
         [datetime]$LastRefresh,
         [datetime]$NextRefresh,
         [string]$RefreshKeyDisplay,
-        [string]$PositionText
+        [string]$PositionText,
+        [ValidateSet('Top','Bottom')][string]$ToolbarPosition='Bottom'
     )
 
     $now=Get-Date
@@ -560,24 +617,25 @@ function Write-AzDOWatchHeader {
     $height=[Console]::WindowHeight
     $style=Get-AzDOStyle
     $remainingSpan=[TimeSpan]::FromSeconds([math]::Max(0, $remaining))
-    $lastRefreshText=$LastRefresh.ToString('h:mm:ss tt')
+    $lastRefreshText=$LastRefresh.ToString('hh:mm:ss tt')
     $remainingText=if ($remainingSpan.TotalHours -ge 1) { $remainingSpan.ToString('hh\:mm\:ss') } else { $remainingSpan.ToString('mm\:ss') }
 
     $drawableWidth=[math]::Max(1, $width-1)
     $segments=@(
         @{ Text='PR-ospector'; Color=$style.Cyan }
-        @{ Text=' | Updated: '; Color=$style.Dim }
+        @{ Text=' | Updated: '; Color=$style.HeaderLabel }
         @{ Text=$lastRefreshText; Color=$style.White }
-        @{ Text=' · Next: '; Color=$style.Dim }
+        @{ Text=' · Next: '; Color=$style.HeaderLabel }
         @{ Text=$remainingText; Color=$style.Cyan }
-        @{ Text=' | ['; Color=$style.Dim }
+        @{ Text=' | ['; Color=$style.HeaderLabel }
         @{ Text=$RefreshKeyDisplay; Color=$style.Purple }
-        @{ Text=']efresh ['; Color=$style.Dim }
+        @{ Text=']efresh ['; Color=$style.HeaderLabel }
         @{ Text='q'; Color=$style.Purple }
-        @{ Text=']uit'; Color=$style.Dim }
-        @{ Text=" | $PositionText"; Color=$style.Dim }
+        @{ Text=']uit'; Color=$style.HeaderLabel }
+        @{ Text=" | $PositionText"; Color=$style.HeaderLabel }
     )
     $lines=@('', '')
+    $lineLengths=@(0, 0)
     $row=0
     $remainingWidth=$drawableWidth
 
@@ -594,7 +652,8 @@ function Write-AzDOWatchHeader {
 
             $length=[math]::Min($remainingWidth, $text.Length-$offset)
             $visibleText=$text.Substring($offset, $length)
-            $lines[$row]="$($lines[$row])$($segment.Color)$visibleText$($style.Reset)"
+            $lines[$row]="$($lines[$row])$($style.HeaderBackground)$($segment.Color)$visibleText$($style.Reset)"
+            $lineLengths[$row]+=$length
             $offset+=$length
             $remainingWidth-=$length
         }
@@ -602,16 +661,28 @@ function Write-AzDOWatchHeader {
         if ($row -ge $lines.Count) { break }
     }
 
-    $firstLine="$($style.Reset)$($lines[0])$($style.Reset)$($style.ClearLine)"
-    $secondLine="$($style.Reset)$($lines[1])$($style.Reset)$($style.ClearLine)"
+    $firstPadding=' ' * ($drawableWidth-$lineLengths[0])
+    $firstLine="$($style.Reset)$($lines[0])$($style.HeaderBackground)$firstPadding$($style.Reset)$($style.ClearLine)"
+    $secondLine=if ($lineLengths[1] -gt 0) {
+        $secondPadding=' ' * ($drawableWidth-$lineLengths[1])
+        "$($style.Reset)$($lines[1])$($style.HeaderBackground)$secondPadding$($style.Reset)$($style.ClearLine)"
+    } else { "$($style.Reset)$($style.ClearLine)" }
+
+    $layout=Get-AzDOWatchLayout -Height $height -ToolbarPosition $ToolbarPosition
+    $firstRow=$layout.ToolbarRow
+    $secondRow=$layout.OverflowRow
+    if ($ToolbarPosition -eq 'Bottom' -and $lineLengths[1] -gt 0) {
+        $firstRow=$layout.OverflowRow
+        $secondRow=$layout.ToolbarRow
+    }
 
     try {
         $left=[Console]::CursorLeft
         $top=[Console]::CursorTop
-        [Console]::SetCursorPosition(0, 0)
+        [Console]::SetCursorPosition(0, $firstRow)
         [Console]::Write($firstLine)
-        if ([Console]::WindowHeight -gt 1) {
-            [Console]::SetCursorPosition(0, 1)
+        if ([Console]::WindowHeight -gt 1 -and $secondRow -ne $firstRow) {
+            [Console]::SetCursorPosition(0, $secondRow)
             [Console]::Write($secondLine)
         }
         $left=[math]::Min($left, [math]::Max(0, [Console]::BufferWidth-1))
@@ -650,6 +721,9 @@ function Invoke-AzDOWatch {
         [int]$RefreshSeconds,
 
         [string]$RefreshKey,
+
+        [ValidateSet('Top','Bottom')]
+        [string]$ToolbarPosition='Bottom',
 
         [Parameter(ParameterSetName='Direct')]
         [object[]]$Groups=@()
@@ -703,7 +777,7 @@ function Invoke-AzDOWatch {
     $pullParameters=@{}
 
     foreach ($entry in $PSBoundParameters.GetEnumerator()) {
-        if ($entry.Key -notin 'RefreshSeconds','RefreshKey') { $pullParameters[$entry.Key]=$entry.Value }
+        if ($entry.Key -notin 'RefreshSeconds','RefreshKey','ToolbarPosition') { $pullParameters[$entry.Key]=$entry.Value }
     }
 
     if ($PSCmdlet.ParameterSetName -eq 'ConfigPath') { $pullParameters.ConfigPath=$ConfigPath }
@@ -733,7 +807,7 @@ function Invoke-AzDOWatch {
 
         [Console]::Write("$esc[?1049h$esc[2J$esc[H")
         $alternateScreen=$true
-        $snapshot=Get-AzDOWatchSnapshot -PullParameters $pullParameters -ShowProgress -StatusText 'Loading...'
+        $snapshot=Get-AzDOWatchSnapshot -PullParameters $pullParameters -ShowProgress -StatusText 'Loading...' -ToolbarPosition $ToolbarPosition
         if ($null -eq $snapshot) { return }
         $nextRefresh=$snapshot.LastRefresh.AddSeconds($refreshSecondsValue)
         $pending=$null
@@ -746,7 +820,7 @@ function Invoke-AzDOWatch {
 
         while ($true) {
             if ($manualRefresh -or (Get-Date) -ge $nextRefresh) {
-                $incoming=Get-AzDOWatchSnapshot -PullParameters $pullParameters -ShowProgress
+                $incoming=Get-AzDOWatchSnapshot -PullParameters $pullParameters -ShowProgress -ToolbarPosition $ToolbarPosition
                 if ($null -eq $incoming) { return }
                 $nextRefresh=$incoming.LastRefresh.AddSeconds($refreshSecondsValue)
                 if ($manualRefresh -or $offset -eq 0) {
@@ -760,7 +834,8 @@ function Invoke-AzDOWatch {
 
             $width=Get-AzDOConsoleWidth
             $height=[math]::Max(1,[Console]::WindowHeight)
-            $bodyHeight=[math]::Max(0,$height-3)
+            $layout=Get-AzDOWatchLayout -Height $height -ToolbarPosition $ToolbarPosition
+            $bodyHeight=$layout.BodyHeight
             if ($width -ne $previousWidth -or $height -ne $previousHeight) {
                 if ($width -ne $previousWidth) {
                     $anchor=if ($rows.Count -gt 0) { $rows[$offset] } else { $null }
@@ -777,18 +852,21 @@ function Invoke-AzDOWatch {
 
             if ($redraw) {
                 [Console]::Write("$esc[2J$esc[H")
-                [Console]::Write((Format-AzDOWatchBody -Rows $rows -Offset $offset -Height $height))
+                [Console]::Write((Format-AzDOWatchBody -Rows $rows -Offset $offset -Height $height -ToolbarPosition $ToolbarPosition))
                 $redraw=$false
             }
             $position=if ($bodyHeight -eq 0 -or $width -lt 3) { 'Enlarge window to view PRs' } else {
-                "lines $([math]::Min($rows.Count,$offset+1))-$([math]::Min($rows.Count,$offset+$bodyHeight))/$($rows.Count)"
+                $lineDigits=$rows.Count.ToString().Length
+                $firstLineNumber=([math]::Min($rows.Count,$offset+1)).ToString("D$lineDigits")
+                $lastLineNumber=([math]::Min($rows.Count,$offset+$bodyHeight)).ToString("D$lineDigits")
+                "$firstLineNumber-$lastLineNumber/$($rows.Count)"
             }
             if ($null -ne $pending) { $position+=' | new results: Home or refresh' }
             if ($height -lt 4 -or $width -lt 12) {
                 $notice=@(ConvertTo-AzDOWatchLines -Output @('Enlarge window to view PRs; q: quit') -Width ([math]::Max(1,$width-1)))
-                [Console]::Write("$esc[H$($notice[0].Text)$esc[0K")
+                [Console]::Write("$esc[$($layout.ToolbarRow+1);1H$($notice[0].Text)$esc[0K")
             } else {
-                Write-AzDOWatchHeader -LastRefresh $snapshot.LastRefresh -NextRefresh $nextRefresh -RefreshKeyDisplay $refreshKeyValue -PositionText $position
+                Write-AzDOWatchHeader -LastRefresh $snapshot.LastRefresh -NextRefresh $nextRefresh -RefreshKeyDisplay $refreshKeyValue -PositionText $position -ToolbarPosition $ToolbarPosition
             }
 
             while ($null -ne ($key=Read-AzDOWatchKey)) {
@@ -1513,7 +1591,7 @@ function Get-AzDOPulls {
 
 if ($MyInvocation.InvocationName -ne '.') {
     $runParameters=@{}
-    $excluded=if ($Watch) { @('Watch') } else { @('Watch','RefreshSeconds','RefreshKey') }
+    $excluded=if ($Watch) { @('Watch') } else { @('Watch','RefreshSeconds','RefreshKey','ToolbarPosition') }
 
     foreach ($entry in $PSBoundParameters.GetEnumerator()) {
         if ($entry.Key -notin $excluded) { $runParameters[$entry.Key]=$entry.Value }

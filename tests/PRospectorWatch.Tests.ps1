@@ -8,6 +8,78 @@ BeforeAll {
 }
 
 Describe 'Scrollable watch content' {
+    It 'keeps body space separate from the toolbar and anchors bottom placement to the last row (<Position>)' -ForEach @(
+        @{Position='Top'}
+        @{Position='Bottom'}
+    ) {
+        foreach ($height in @(4,6,40)) {
+            $layout=Get-AzDOWatchLayout -Height $height -ToolbarPosition $Position
+            $layout.BodyHeight | Should -Be ($height-$(if ($Position -eq 'Top') { 3 } else { 2 }))
+            $layout.ToolbarRow | Should -Be $(if ($Position -eq 'Top') { 0 } else { $height-1 })
+            $bodyRows=@($layout.BodyTop..($layout.BodyTop+$layout.BodyHeight-1))
+            $bodyRows | Should -Not -Contain $layout.ToolbarRow
+            $bodyRows | Should -Not -Contain $layout.OverflowRow
+            $bodyRows | Should -Not -Contain ($height-1)
+        }
+        foreach ($height in 0..3) {
+            $layout=Get-AzDOWatchLayout -Height $height -ToolbarPosition $Position
+            $layout.BodyHeight | Should -Be ([math]::Max(0,$height-$(if ($Position -eq 'Top') { 3 } else { 2 })))
+            $layout.ToolbarRow | Should -BeGreaterOrEqual 0
+            $layout.OverflowRow | Should -BeGreaterOrEqual 0
+        }
+    }
+
+    It 'renders the scrolling body above a bottom toolbar without touching its rows' {
+        $rows=@(ConvertTo-AzDOWatchLines -Output @('one','two','three','four') -Width 10)
+        $frame=Remove-Style (Format-AzDOWatchBody -Rows $rows -Offset 1 -Height 6 -ToolbarPosition Bottom)
+        $frame | Should -Match '\x1b\[1;1Htwo'
+        $frame | Should -Match '\x1b\[3;1Hfour'
+        $frame | Should -Match '\x1b\[4;1H'
+        $frame | Should -Not -Match '\x1b\[(5|6);1H'
+        $frame | Should -Not -Match '[\r\n]'
+    }
+
+    It 'defaults loading and refresh feedback to bottom placement (<Status>)' -ForEach @(
+        @{Status='Loading...'}
+        @{Status='Refreshing...'}
+    ) {
+        Mock Get-AzDOPulls { 'Synthetic content' }
+        Mock Start-AzDOWatchSpinner {}
+        $snapshot=Get-AzDOWatchSnapshot -PullParameters @{Org='example-org'} -ShowProgress -StatusText $Status
+        $snapshot.Output | Should -Be 'Synthetic content'
+        Should -Invoke Start-AzDOWatchSpinner -Times 1 -ParameterFilter {
+            $ToolbarPosition -eq 'Bottom' -and $StatusText -eq $Status -and -not $Quiet
+        }
+    }
+
+    It 'defaults to bottom, allows top placement, and rejects other positions before fetching' {
+        (Get-AzDOWatchLayout -Height 10).ToolbarRow | Should -Be 9
+        (Get-AzDOWatchLayout -Height 10 -ToolbarPosition Top).ToolbarRow | Should -Be 0
+        Mock Get-AzDOPulls { throw 'Unexpected fetch' }
+        { Invoke-AzDOWatch -Org 'example-org' -ToolbarPosition Side } | Should -Throw '*ToolbarPosition*'
+        { & (Join-Path $PSScriptRoot '../PR-ospector.ps1') -Watch -ToolbarPosition Side } | Should -Throw '*ToolbarPosition*'
+        Should -Invoke Get-AzDOPulls -Times 0
+    }
+
+    It 'fills section rules to the drawable width and resizes retained headings (<Section>)' -ForEach @(
+        @{Section='Created';Title='PRs CREATED BY ME'}
+        @{Section='ReviewRequested';Title='PRs TO REVIEW'}
+    ) {
+        Mock Get-AzDOConsoleWidth { 80 }
+        $heading=Format-AzDOOutput -Section $Section
+        $plain=Remove-Style $heading
+        $plain | Should -BeExactly ([Environment]::NewLine+'── '+$Title+' '+('─'*(79-$Title.Length-4)))
+
+        foreach ($width in @(79,39,119)) {
+            $rows=@(ConvertTo-AzDOWatchLines -Output @($heading) -Width $width)
+            $rows.Count | Should -Be 2
+            Remove-Style $rows[0].Text | Should -BeNullOrEmpty
+            Remove-Style $rows[1].Text | Should -BeExactly ('── '+$Title+' '+('─'*($width-$Title.Length-4)))
+            $rows[1].SourceLine | Should -Be 1
+            $rows[1].CharacterOffset | Should -Be 0
+        }
+    }
+
     It 'wraps styled logical lines without losing text or counting escape sequences as cells' {
         $esc=[char]27
         $rows=@(ConvertTo-AzDOWatchLines -Output @("${esc}[31mabcdef${esc}[0m",'gh') -Width 3)
@@ -62,7 +134,7 @@ Describe 'Scrollable watch content' {
 
     It 'renders only the content rows with no newline that could scroll the toolbar' {
         $rows=@(ConvertTo-AzDOWatchLines -Output @('one','two','three','four') -Width 10)
-        $frame=Remove-Style (Format-AzDOWatchBody -Rows $rows -Offset 1 -Height 6)
+        $frame=Remove-Style (Format-AzDOWatchBody -Rows $rows -Offset 1 -Height 6 -ToolbarPosition Top)
         $frame | Should -Not -Match '[\r\n]'
         $frame | Should -Match '\x1b\[3;1Htwo'
         $frame | Should -Match '\x1b\[5;1Hfour'
@@ -192,6 +264,31 @@ Describe 'Scrollable watch content' {
         { Invoke-AzDOWatch -Org 'example-org' -Mode Discover } | Should -Throw '*does not support*Discover*'
         if ([Console]::IsInputRedirected -or [Console]::IsOutputRedirected) {
             { Invoke-AzDOWatch -Org 'example-org' } | Should -Throw '*interactive console*'
+        }
+    }
+
+    It 'clears the visible loading row after the spinner stops (<Position>)' -ForEach @(
+        @{Position='Top'}
+        @{Position='Bottom'}
+    ) -Skip:([Console]::IsInputRedirected -or [Console]::IsOutputRedirected) {
+        $row=(Get-AzDOWatchLayout -Height ([Console]::WindowHeight) -ToolbarPosition $Position).ToolbarRow
+        $rectangle=[Management.Automation.Host.Rectangle]::new(0,$row,[Console]::WindowWidth-1,$row)
+        $originalCells=$Host.UI.RawUI.GetBufferContents($rectangle)
+        $spinner=$null
+        try {
+            $spinner=Start-AzDOWatchSpinner -StatusText 'Loading...' -ToolbarPosition $Position
+            $loading=-join @($Host.UI.RawUI.GetBufferContents($rectangle) | ForEach-Object Character)
+            $loading | Should -Match 'Loading\.\.\.'
+            Stop-AzDOWatchSpinner -Spinner $spinner
+            $spinner=$null
+            $stopped=-join @($Host.UI.RawUI.GetBufferContents($rectangle) | ForEach-Object Character)
+            $stopped.Trim() | Should -BeNullOrEmpty
+            Start-Sleep -Milliseconds 150
+            $later=-join @($Host.UI.RawUI.GetBufferContents($rectangle) | ForEach-Object Character)
+            $later | Should -BeExactly $stopped
+        } finally {
+            if ($null -ne $spinner) { Stop-AzDOWatchSpinner -Spinner $spinner }
+            $Host.UI.RawUI.SetBufferContents([Management.Automation.Host.Coordinates]::new(0,$row),$originalCells)
         }
     }
 

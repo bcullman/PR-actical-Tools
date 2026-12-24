@@ -125,6 +125,7 @@ Useful options:
 - `-Watch` to keep the dashboard open, refresh on the configured interval, and accept the configured refresh key for an immediate refresh
 - `-RefreshSeconds 300` to override `watch.refreshSeconds` for the current watch run
 - `-RefreshKey F5` to override `watch.refreshKey` for the current watch run
+- `-ToolbarPosition Top` to pin the watch toolbar above the PR list; `Bottom` is the default
 - `-Mode Discover` to scan all visible projects and write newly found `projects:` entries back into YAML config
 - `-View Both` to show both created and requested-review sections
 - `-View Created` to show only PRs created by the authenticated user
@@ -148,7 +149,12 @@ When `-Org` is provided, the script uses direct parameters instead of `config.ym
 
 Watch mode requires an interactive console because it reads key presses and updates the countdown in place. Press the configured refresh key, `r` by default, to refresh immediately. Press `q` to quit. `-Watch -Mode Discover` is blocked because Discover mode can update YAML config.
 
-Watch mode keeps one toolbar pinned above a continuously scrolling PR list. Use the mouse wheel
+The **toolbar** is the pinned strip containing the `PR-ospector` name, Updated/Next times,
+refresh/quit shortcuts, and line counter. It also displays Loading/Refreshing status during retrieval.
+
+Watch mode keeps the toolbar pinned below a continuously scrolling PR list by default. Use
+`-Watch -ToolbarPosition Top` to place it above the list instead. Loading and refreshing use
+the selected position too. Use the mouse wheel
 in Windows Terminal, Up/Down arrows, PageUp/PageDown, or Home/End to browse the list. Space also
 scrolls down one screen; Shift+Space scrolls up one screen. PR-ospector manages this scrolling;
 the terminal's history scrollbar is not used for navigating PRs. The configured refresh key takes
@@ -202,21 +208,19 @@ Adjust the schedule variables as needed. PAT environment variables must be persi
 Normal output is grouped above the org level like this:
 
 ```text
-CREATED
-=======
+── PRs CREATED BY ME ─────────────────────
 ...
 
-REQUESTED
-=========
+── PRs TO REVIEW ─────────────────────────
 ...
 ```
 
-By default, the `REQUESTED` section is an actionable review view. It keeps PRs visible when they:
+By default, the `PRs TO REVIEW` section is an actionable review view. It keeps PRs visible when they:
 - still need a review vote
 - are in `Waiting for author`
 - need re-review after new commits, when Azure DevOps marks the reviewer entry accordingly
 
-Settled approvals, declines, and rejects are hidden from the default `REQUESTED` view. Use `-ReviewState All` when you want the broader open-review view instead.
+Settled approvals, declines, and rejects are hidden from the default `PRs TO REVIEW` view. Use `-ReviewState All` when you want the broader open-review view instead.
 
 Requested-review entries include a compact `Review:` label such as:
 - `Draft`

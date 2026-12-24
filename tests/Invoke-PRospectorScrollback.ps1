@@ -8,7 +8,7 @@
         accessing configuration or Azure DevOps. Press the refresh key or q as usual.
 
         RenderOnly emits fixture output without clearing the console or entering watch mode.
-        ProbeHeader reads the top two live console rows before and after the first toolbar
+        ProbeHeader reads the selected toolbar's two live console rows before and after the first toolbar
         redraw following snapshot retrieval, then exits through normal watch cleanup. Its
         result describes toolbar-row changes; it does not establish that PR rows were lost.
 
@@ -36,6 +36,9 @@ param(
     [int]$RefreshSeconds = 30,
 
     [string]$RefreshKey = 'r',
+
+    [ValidateSet('Top', 'Bottom')]
+    [string]$ToolbarPosition = 'Bottom',
 
     [switch]$LongLines,
 
@@ -85,8 +88,13 @@ function Get-PRospectorScrollbackFixture {
 }
 
 function Read-PRospectorProbeRows {
+    param([string]$ToolbarPosition='Bottom')
+
+    $layout=Get-AzDOWatchLayout -Height ([Console]::WindowHeight) -ToolbarPosition $ToolbarPosition
+    $firstRow=[math]::Min($layout.ToolbarRow,$layout.OverflowRow)
+    $lastRow=[math]::Max($layout.ToolbarRow,$layout.OverflowRow)
     $cells=$Host.UI.RawUI.GetBufferContents(
-        [System.Management.Automation.Host.Rectangle]::new(0, 0, [Console]::WindowWidth-1, 1)
+        [System.Management.Automation.Host.Rectangle]::new(0, $firstRow, [Console]::WindowWidth-1, $lastRow)
     )
 
     foreach ($row in 0..1) {
@@ -140,19 +148,20 @@ function Invoke-PRospectorScrollback {
         $originalHeader=${function:Write-AzDOWatchHeader}
 
         function Write-AzDOWatchHeader {
-            param([datetime]$LastRefresh, [datetime]$NextRefresh, [string]$RefreshKeyDisplay, [string]$PositionText)
+            param([datetime]$LastRefresh, [datetime]$NextRefresh, [string]$RefreshKeyDisplay, [string]$PositionText, [string]$ToolbarPosition='Bottom')
 
             if (-not $probeState.SnapshotReady) {
                 & $originalHeader @PSBoundParameters
                 return
             }
 
-            $before=@(Read-PRospectorProbeRows)
+            $before=@(Read-PRospectorProbeRows -ToolbarPosition $ToolbarPosition)
             & $originalHeader @PSBoundParameters
-            $after=@(Read-PRospectorProbeRows)
+            $after=@(Read-PRospectorProbeRows -ToolbarPosition $ToolbarPosition)
             $probeState.Result=[pscustomobject]@{
                 Width=[Console]::WindowWidth
                 Height=[Console]::WindowHeight
+                ToolbarPosition=$ToolbarPosition
                 CreatedCount=$Options.CreatedCount
                 RequestedCount=$Options.RequestedCount
                 Before=$before
@@ -166,7 +175,7 @@ function Invoke-PRospectorScrollback {
 
     try {
         # Force fixture strings onto the console even when the caller captures the probe result.
-        Invoke-AzDOWatch -Org 'example-org' -RefreshSeconds $Options.RefreshSeconds -RefreshKey $Options.RefreshKey | Out-Host
+        Invoke-AzDOWatch -Org 'example-org' -RefreshSeconds $Options.RefreshSeconds -RefreshKey $Options.RefreshKey -ToolbarPosition $Options.ToolbarPosition | Out-Host
     } catch [OperationCanceledException] {
         if ($null -eq $probeState.Result -or $_.Exception.Message -ne 'Synthetic header probe completed.') {
             throw
@@ -182,6 +191,7 @@ if ($MyInvocation.InvocationName -ne '.') {
         RequestedCount=$RequestedCount
         RefreshSeconds=$RefreshSeconds
         RefreshKey=$RefreshKey
+        ToolbarPosition=$ToolbarPosition
         LongLines=$LongLines
         Unicode=$Unicode
         RenderOnly=$RenderOnly
