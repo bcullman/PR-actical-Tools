@@ -38,9 +38,12 @@ The rest of this README covers how to use `PR-ospector.ps1`.
 Example:
 
 ```yml
+theme: Mocha
+
 watch:
   refreshSeconds: 600
   refreshKey: r
+  toolbarPosition: Bottom
   toolbar:
     left: [Name, Updated, Next, Status]
     center: []
@@ -64,12 +67,14 @@ organizations:
 ```
 
 Fields:
+- `theme`: `Mocha` (default), `QuietSlate`, or `LualineBlocks`; an explicit `-Theme` overrides it
 - `name`: Azure DevOps organization name
 - `pat`: PAT string or environment variable reference like `"$env:PAT_AZDO"`
 - `groups`: reviewer groups to match when using requested-review views
 - `projects`: projects to scan in normal configured mode
 - `watch.refreshSeconds`: seconds between automatic refreshes when running with `-Watch`; defaults to `600`
 - `watch.refreshKey`: key that triggers an immediate refresh in watch mode; defaults to `r`
+- `watch.toolbarPosition`: `Top` or `Bottom`; defaults to `Bottom`, overridden by `-ToolbarPosition`
 - `watch.toolbar`: optional `left`, `center`, and `right` lists controlling toolbar items and their order
 
 ## Quick Start
@@ -127,6 +132,7 @@ To run the live dashboard with an automatic refresh countdown:
 
 Useful options:
 - `-ConfigPath .\config.yml` to use a different config file
+- `-Theme QuietSlate` to choose a built-in color theme for watch or one-shot output
 - `-Watch` to keep the dashboard open, refresh on the configured interval, and accept the configured refresh key for an immediate refresh
 - `-RefreshSeconds 300` to override `watch.refreshSeconds` for the current watch run
 - `-RefreshKey F5` to override `watch.refreshKey` for the current watch run
@@ -157,6 +163,20 @@ Watch mode requires an interactive console because it reads key presses and upda
 
 The **toolbar** is the pinned strip containing the `PR-ospector` name, Updated/Next times,
 refresh/quit shortcuts, and line counter. It also displays Loading/Refreshing status during retrieval.
+The default `Mocha` theme uses a dark violet background, soft neutral labels and values, and a
+green countdown. Section headings use blue; action keys and PR URLs share the same purple.
+Choose a theme with the top-level YAML `theme` setting or `-Theme`:
+
+| Theme | Appearance |
+| --- | --- |
+| `Mocha` | Dark violet toolbar, green countdown, blue headings; the default. |
+| `QuietSlate` | Slate toolbar, neutral countdown, muted-blue headings. |
+| `LualineBlocks` | Dark toolbar with separate name/counter backgrounds, mint countdown, subdued headings. |
+
+For example, `./PR-ospector.ps1 -Watch -Theme LualineBlocks` overrides the configured theme.
+The theme applies to loading, refreshing, retained/reflowed output, and one-shot output.
+Theme selection is fixed for that run. Review-status colors and the shared purple action color
+stay consistent across themes, and theme changes preserve the toolbar's content and layout.
 
 Toolbar items are assigned to left, center, and right zones. The left zone aligns left, the center
 zone stays centered on the entire window, and the right zone aligns right. The default grouping
@@ -178,10 +198,11 @@ instead of silently truncating items. The default grouping fits one row at 80 co
 example's two-digit line counter. Longer counters, keys, or status messages can require more room.
 
 Watch mode keeps the toolbar pinned below a continuously scrolling PR list by default. Use
-`-Watch -ToolbarPosition Top` to place it above the list instead. Loading and refreshing use
-the selected position too. Use the mouse wheel
-in Windows Terminal, Up/Down arrows, PageUp/PageDown, or Home/End to browse the list. Space also
-scrolls down one screen; Shift+Space scrolls up one screen. PR-ospector manages this scrolling;
+`-Watch -ToolbarPosition Top` or YAML `watch.toolbarPosition: Top` to place it above the list.
+An explicit `-ToolbarPosition` takes precedence over YAML. Loading and refreshing use the
+selected position too. Use the mouse wheel in Windows Terminal, Up/Down arrows, PageUp/PageDown,
+or Home/End to browse the list. Space also scrolls down one screen; Shift+Space scrolls up one
+screen. PR-ospector manages this scrolling;
 the terminal's history scrollbar is not used for navigating PRs. The configured refresh key takes
 precedence over a scrolling key, including Space when configured as the refresh key.
 

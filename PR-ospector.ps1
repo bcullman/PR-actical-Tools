@@ -32,6 +32,9 @@ param(
 
     [hashtable]$ToolbarZones,
 
+    [ValidateSet('Mocha', 'QuietSlate', 'LualineBlocks')]
+    [string]$Theme = 'Mocha',
+
     [Parameter(ParameterSetName = 'Direct')]
     [object[]]$Groups = @()
 )
@@ -83,31 +86,60 @@ function Format-RelativeTime {
     "$([math]::Floor($span.TotalDays/365))y ago"
 }
 
-function Get-AzDOStyle {
-    $esc=[char]27
+function Get-AzDOTheme {
+    param([string]$Name='Mocha')
 
-    [pscustomobject]@{
-        Reset="$esc[0m";
-        Dim="$esc[2m";
-        ClearLine="$esc[0K";
-        HeaderBackground="$esc[48;2;32;42;54m"; # #202A36
-        HeaderLabel="$esc[38;2;187;198;211m";  # #BBC6D3
-        Cyan="$esc[38;2;0;255;255m";       # #00FFFF
-        Purple="$esc[38;2;140;107;200m";   # #8C6BC8
-        White="$esc[38;2;255;255;255m";    # #FFFFFF
-        Green="$esc[38;2;85;163;98m";      # #55A362
-        Orange="$esc[38;2;214;118;40m";    # #D67628
-        Blue="$esc[38;2;0;90;156m";        # #005A9C
-        Red="$esc[38;2;205;74;69m";        # #CD4A45
+    $palettes=@{
+        Mocha=@{
+            HeaderBackground='#1E1E2E'; HeaderLabel='#A6ADC8'; HeaderName='#CDD6F4'
+            HeaderValue='#BAC2DE'; HeaderCountdown='#A6E3A1'; SectionHeading='#89B4FA'
+        }
+        QuietSlate=@{
+            HeaderBackground='#202A36'; HeaderLabel='#A7B0BE'; HeaderName='#E2E8F0'
+            HeaderValue='#CBD5E1'; HeaderCountdown='#E2E8F0'; SectionHeading='#8FADC8'
+        }
+        LualineBlocks=@{
+            HeaderBackground='#1B2430'; HeaderLabel='#A7B0BE'; HeaderName='#E2E8F0'
+            HeaderValue='#CBD5E1'; HeaderCountdown='#A8D5CB'; SectionHeading='#A8B5C4'
+            HeaderNameBackground='#334155'; HeaderPositionBackground='#2C394B'
+        }
     }
+    if (-not $palettes.ContainsKey($Name)) { throw 'Theme must be Mocha, QuietSlate, or LualineBlocks.' }
+
+    # Status meanings and the shared purple action color stay consistent across themes.
+    $colors=@{
+        Cyan='#00FFFF'; Purple='#B39DDB'; White='#FFFFFF'; Green='#55A362'
+        Orange='#D67628'; Blue='#005A9C'; Red='#CD4A45'
+    }
+    foreach ($entry in $palettes[$Name].GetEnumerator()) { $colors[$entry.Key]=$entry.Value }
+    foreach ($role in @('HeaderNameBackground','HeaderPositionBackground')) {
+        if (-not $colors.ContainsKey($role)) { $colors[$role]=$colors.HeaderBackground }
+    }
+    $canonical=@($palettes.Keys | Where-Object { $_ -eq $Name })[0]
+    [pscustomobject]@{Name=$canonical;Colors=$colors}
 }
 
+function Get-AzDOStyle {
+    param([string]$Theme='Mocha')
+
+    $esc=[char]27
+    $palette=Get-AzDOTheme -Name $Theme
+    $style=[ordered]@{Reset="$esc[0m";Dim="$esc[2m";ClearLine="$esc[0K"}
+    foreach ($entry in $palette.Colors.GetEnumerator()) {
+        $red=[Convert]::ToInt32($entry.Value.Substring(1,2),16)
+        $green=[Convert]::ToInt32($entry.Value.Substring(3,2),16)
+        $blue=[Convert]::ToInt32($entry.Value.Substring(5,2),16)
+        $channel=if ($entry.Key.EndsWith('Background',[StringComparison]::Ordinal)) { 48 } else { 38 }
+        $style[$entry.Key]="$esc[$channel;2;$red;$green;${blue}m"
+    }
+    [pscustomobject]$style
+}
 function Format-AzDOReviewStatus {
-    param([AllowNull()][string]$Status)
+    param([AllowNull()][string]$Status, [string]$Theme='Mocha')
 
     if ([string]::IsNullOrWhiteSpace($Status)) { return $Status }
 
-    $style=Get-AzDOStyle
+    $style=Get-AzDOStyle -Theme $Theme
     $color=switch ($Status) {
         'Approved'                  { $style.Green; break }
         'Approved with suggestions' { $style.Green; break }
@@ -130,7 +162,8 @@ function Format-AzDOOutput {
         [string]$Section,
         [object]$Record,
         [switch]$Unwrapped,
-        [int]$SectionWidth
+        [int]$SectionWidth,
+        [string]$Theme='Mocha'
     )
 
     if ($Section) {
@@ -140,17 +173,17 @@ function Format-AzDOOutput {
             default { $Section.ToUpperInvariant() }
         }
 
-        $style=Get-AzDOStyle
+        $style=Get-AzDOStyle -Theme $Theme
         if ($SectionWidth -le 0) { $SectionWidth=[math]::Max(1,(Get-AzDOConsoleWidth)-1) }
         $rule='─' * [math]::Max(0,$SectionWidth-$title.Length-4)
 
         return @(
             ''
-            "$($style.Dim)── $($style.Reset)$($style.Cyan)$title$($style.Reset)$($style.Dim) $rule$($style.Reset)"
+            "$($style.Dim)── $($style.Reset)$($style.SectionHeading)$title$($style.Reset)$($style.Dim) $rule$($style.Reset)"
         ) -join [Environment]::NewLine
     }
 
-    $style=Get-AzDOStyle
+    $style=Get-AzDOStyle -Theme $Theme
     $width=if ($Unwrapped) { [math]::Max(1,$Record.PRUrl.Length) } else { [math]::Max(1,(Get-AzDOConsoleWidth)-1) }
     $urlLines=@(
         for ($i=0; $i -lt $Record.PRUrl.Length; $i+=$width) {
@@ -160,7 +193,7 @@ function Format-AzDOOutput {
     )
 
     (@(
-        "$($style.Dim)$(Format-RelativeTime $Record.CreationDate) by $($Record.CreatedBy)$($style.Reset) | $(Format-AzDOReviewStatus -Status $Record.ReviewStatus)$($style.Reset)$($style.ClearLine)"
+        "$($style.Dim)$(Format-RelativeTime $Record.CreationDate) by $($Record.CreatedBy)$($style.Reset) | $(Format-AzDOReviewStatus -Status $Record.ReviewStatus -Theme $Theme)$($style.Reset)$($style.ClearLine)"
         "[#$($Record.PullRequestId)] $($Record.Title)$($style.Reset)$($style.ClearLine)"
         $urlLines
         ''
@@ -250,7 +283,8 @@ function Get-AzDOConfigCollection {
         [string]$Org,
         [string]$Pat,
         [object[]]$Groups,
-        [bool]$IsDirect
+        [bool]$IsDirect,
+        [object]$Configuration
     )
 
     if ($IsDirect) {
@@ -266,7 +300,7 @@ function Get-AzDOConfigCollection {
         )
     }
 
-    $parsed=Read-AzDOConfig -ConfigPath $ConfigPath
+    $parsed=if ($PSBoundParameters.ContainsKey('Configuration')) { $Configuration } else { Read-AzDOConfig -ConfigPath $ConfigPath }
 
     $orgs=if ($parsed.organizations) {
         @($parsed.organizations)
@@ -348,7 +382,7 @@ function Get-AzDOTextElementWidth {
 }
 
 function ConvertTo-AzDOWatchLines {
-    param([AllowEmptyCollection()][string[]]$Output, [int]$Width)
+    param([AllowEmptyCollection()][string[]]$Output, [int]$Width, [string]$Theme='Mocha')
 
     $width=[math]::Max(1,$Width)
     $esc=[char]27
@@ -364,7 +398,7 @@ function ConvertTo-AzDOWatchLines {
             if ($headingText -cmatch '^── (?<Title>PRs CREATED BY ME|PRs TO REVIEW) ─*$') {
                 # Rebuild the rule at the current width instead of wrapping a retained wider rule.
                 $section=if ($Matches.Title -ceq 'PRs CREATED BY ME') { 'Created' } else { 'ReviewRequested' }
-                $line=(Format-AzDOOutput -Section $section -SectionWidth $width).TrimStart([char[]]"`r`n")
+                $line=(Format-AzDOOutput -Section $section -SectionWidth $width -Theme $Theme).TrimStart([char[]]"`r`n")
             }
             $builder=[Text.StringBuilder]::new()
             $style=''
@@ -481,14 +515,15 @@ function Get-AzDOToolbarMinimumWidth {
 }
 
 function Format-AzDOToolbarLine {
-    param([object[]]$Segments, [int]$Width, [int]$Padding=1)
+    param([object[]]$Segments, [int]$Width, [int]$Padding=1, [string]$Theme='Mocha')
 
-    $style=Get-AzDOStyle
+    $style=Get-AzDOStyle -Theme $Theme
     $line=[Text.StringBuilder]::new($style.Reset)
     [void]$line.Append($style.HeaderBackground+(' '*$Padding))
     $length=0
     foreach ($segment in $Segments) {
-        [void]$line.Append($style.HeaderBackground+$segment.Color+$segment.Text+$style.Reset)
+        $background=if ($segment.Background) { $segment.Background } else { $style.HeaderBackground }
+        [void]$line.Append($background+$segment.Color+$segment.Text+$style.Reset)
         $length+=$segment.Text.Length
     }
     [void]$line.Append($style.HeaderBackground+(' '*([math]::Max(0,$Width-$length)+$Padding))+$style.Reset+$style.ClearLine)
@@ -504,26 +539,27 @@ function Format-AzDOWatchToolbar {
         [string]$RefreshKeyDisplay='r',
         [string]$PositionText,
         [string]$StatusText,
-        [string]$SpinnerFrame='⠋'
+        [string]$SpinnerFrame='⠋',
+        [string]$Theme='Mocha'
     )
 
     $outerWidth=[math]::Max(1,$Width)
     $padding=if ($outerWidth -ge 3) { 1 } else { 0 }
     $width=$outerWidth-2*$padding
-    $style=Get-AzDOStyle
+    $style=Get-AzDOStyle -Theme $Theme
     $items=@{
-        Name=@(@{Text='PR-ospector';Color=$style.Cyan})
+        Name=@(@{Text='PR-ospector';Color=$style.HeaderName;Background=$style.HeaderNameBackground})
         Quit=@(@{Text='[';Color=$style.HeaderLabel},@{Text='q';Color=$style.Purple},@{Text=']uit';Color=$style.HeaderLabel})
     }
     if (-not [string]::IsNullOrEmpty($StatusText)) {
-        $items.Status=@(@{Text="$StatusText ";Color=$style.HeaderLabel},@{Text=$SpinnerFrame;Color=$style.White})
+        $items.Status=@(@{Text="$StatusText ";Color=$style.HeaderLabel},@{Text=$SpinnerFrame;Color=$style.HeaderValue})
     } else {
         $remaining=[TimeSpan]::FromSeconds([math]::Max(0,$RemainingSeconds))
         $remainingText=if ($remaining.TotalHours -ge 1) { $remaining.ToString('hh\:mm\:ss') } else { $remaining.ToString('mm\:ss') }
-        $items.Updated=@(@{Text='Updated: ';Color=$style.HeaderLabel},@{Text=$LastRefresh.ToString('hh:mm:ss tt');Color=$style.White})
-        $items.Next=@(@{Text='Next: ';Color=$style.HeaderLabel},@{Text=$remainingText;Color=$style.Cyan})
+        $items.Updated=@(@{Text='Updated: ';Color=$style.HeaderLabel},@{Text=$LastRefresh.ToString('hh:mm:ss tt');Color=$style.HeaderValue})
+        $items.Next=@(@{Text='Next: ';Color=$style.HeaderLabel},@{Text=$remainingText;Color=$style.HeaderCountdown})
         $items.Refresh=@(@{Text='[';Color=$style.HeaderLabel},@{Text=$RefreshKeyDisplay;Color=$style.Purple},@{Text=']efresh';Color=$style.HeaderLabel})
-        $items.Position=@(@{Text=$PositionText;Color=$style.HeaderLabel})
+        $items.Position=@(@{Text=$PositionText;Color=$style.HeaderValue;Background=$style.HeaderPositionBackground})
     }
 
     $zoneNames=@('Left','Center','Right')
@@ -578,7 +614,7 @@ function Format-AzDOWatchToolbar {
                 foreach ($part in $blocks[$zone].Segments) { $segments.Add($part) }
                 $column=$start+$blocks[$zone].Length
             }
-            $lines.Add((Format-AzDOToolbarLine -Segments $segments.ToArray() -Width $width -Padding $padding))
+            $lines.Add((Format-AzDOToolbarLine -Segments $segments.ToArray() -Width $width -Padding $padding -Theme $Theme))
         }
     }
 
@@ -605,15 +641,15 @@ function Format-AzDOWatchToolbar {
             $offset=0
             while ($offset -lt $part.Text.Length) {
                 if ($column -eq $width) {
-                    $lines.Add((Format-AzDOToolbarLine -Segments $segments.ToArray() -Width $width -Padding $padding))
+                    $lines.Add((Format-AzDOToolbarLine -Segments $segments.ToArray() -Width $width -Padding $padding -Theme $Theme))
                     $segments.Clear(); $column=0
                 }
                 $length=[math]::Min($width-$column,$part.Text.Length-$offset)
-                $segments.Add(@{Text=$part.Text.Substring($offset,$length);Color=$part.Color})
+                $segments.Add(@{Text=$part.Text.Substring($offset,$length);Color=$part.Color;Background=$part.Background})
                 $offset+=$length; $column+=$length
             }
         }
-        $lines.Add((Format-AzDOToolbarLine -Segments $segments.ToArray() -Width $width -Padding $padding))
+        $lines.Add((Format-AzDOToolbarLine -Segments $segments.ToArray() -Width $width -Padding $padding -Theme $Theme))
     }
     $rowCount=$lines.Count
     if ($rowCount -eq 1) { $lines.Add("$($style.Reset)$($style.ClearLine)") }
@@ -675,12 +711,14 @@ function Start-AzDOWatchSpinner {
         [switch]$Quiet,
         [string]$StatusText='Refreshing...',
         [ValidateSet('Top','Bottom')][string]$ToolbarPosition='Bottom',
-        [hashtable]$ToolbarZones
+        [hashtable]$ToolbarZones,
+        [string]$Theme='Mocha'
     )
 
     $zones=Resolve-AzDOToolbarZones -InputObject $ToolbarZones
+    $Theme=(Get-AzDOTheme -Name $Theme).Name
     $paint={
-        param($StopSignal,[bool]$SingleFrame,$Fetch,$QuitSignal,[bool]$Quiet,$StatusText,$ToolbarPosition,$ToolbarZones)
+        param($StopSignal,[bool]$SingleFrame,$Fetch,$QuitSignal,[bool]$Quiet,$StatusText,$ToolbarPosition,$ToolbarZones,$Theme)
         $frames=@('⠋','⠙','⠹','⠸','⠼','⠴','⠦','⠧','⠇','⠏')
         $index=0
         do {
@@ -702,7 +740,7 @@ function Start-AzDOWatchSpinner {
             }
             try {
                 if (-not $Quiet) {
-                    $frame=Format-AzDOWatchToolbar -Width ([math]::Max(1,[Console]::WindowWidth-1)) -ToolbarZones $ToolbarZones -StatusText $StatusText -SpinnerFrame $frames[$index]
+                    $frame=Format-AzDOWatchToolbar -Width ([math]::Max(1,[Console]::WindowWidth-1)) -ToolbarZones $ToolbarZones -StatusText $StatusText -SpinnerFrame $frames[$index] -Theme $Theme
                     [Console]::Write((Format-AzDOWatchToolbarDisplay -Frame $frame -Height ([Console]::WindowHeight) -ToolbarPosition $ToolbarPosition))
                 }
             } catch { $Quiet=$true }
@@ -710,11 +748,11 @@ function Start-AzDOWatchSpinner {
             if ($SingleFrame) { break }
         } while (-not $StopSignal.Wait(80))
     }
-    if (-not $Quiet) { & $paint $null $true $null $null $false $StatusText $ToolbarPosition $zones }
+    if (-not $Quiet) { & $paint $null $true $null $null $false $StatusText $ToolbarPosition $zones $Theme }
 
     $stopSignal=[Threading.ManualResetEventSlim]::new($false)
     $sessionState=[Management.Automation.Runspaces.InitialSessionState]::CreateDefault()
-    foreach ($name in @('Get-AzDOStyle','Get-AzDOWatchLayout','Get-AzDOToolbarMinimumWidth','Format-AzDOToolbarLine','Format-AzDOWatchToolbar','Format-AzDOWatchToolbarDisplay')) {
+    foreach ($name in @('Get-AzDOTheme','Get-AzDOStyle','Get-AzDOWatchLayout','Get-AzDOToolbarMinimumWidth','Format-AzDOToolbarLine','Format-AzDOWatchToolbar','Format-AzDOWatchToolbarDisplay')) {
         $definition=(Get-Item -LiteralPath "Function:\$name").Definition
         $sessionState.Commands.Add([Management.Automation.Runspaces.SessionStateFunctionEntry]::new($name,$definition))
     }
@@ -722,7 +760,7 @@ function Start-AzDOWatchSpinner {
     # Share the same formatter with animation without moving retrieval out of the caller's runspace.
     [void]$runner.AddScript($paint.ToString()).AddArgument($stopSignal).AddArgument($false).
         AddArgument($Fetch).AddArgument($QuitSignal).AddArgument([bool]$Quiet).
-        AddArgument($StatusText).AddArgument($ToolbarPosition).AddArgument($zones)
+        AddArgument($StatusText).AddArgument($ToolbarPosition).AddArgument($zones).AddArgument($Theme)
     try {
         $handle=$runner.BeginInvoke()
         [pscustomobject]@{
@@ -764,7 +802,8 @@ function Get-AzDOWatchSnapshot {
         [switch]$ShowProgress,
         [string]$StatusText='Refreshing...',
         [ValidateSet('Top','Bottom')][string]$ToolbarPosition='Bottom',
-        [hashtable]$ToolbarZones
+        [hashtable]$ToolbarZones,
+        [string]$Theme='Mocha'
     )
 
     $spinner=$null
@@ -772,8 +811,10 @@ function Get-AzDOWatchSnapshot {
     # A stoppable nested invocation preserves caller-scoped modules, functions, and credentials.
     $fetch=[PowerShell]::Create([Management.Automation.RunspaceMode]::CurrentRunspace)
     try {
-        [void]$fetch.AddScript({ param($PullParameters) Get-AzDOPulls @PullParameters -Unwrapped *>&1 }).AddArgument($PullParameters)
-        $spinner=Start-AzDOWatchSpinner -Fetch $fetch -QuitSignal $quitSignal -Quiet:(!$ShowProgress) -StatusText $StatusText -ToolbarPosition $ToolbarPosition -ToolbarZones $ToolbarZones
+        $fetchParameters=$PullParameters.Clone()
+        $fetchParameters.Theme=$Theme
+        [void]$fetch.AddScript({ param($PullParameters) Get-AzDOPulls @PullParameters -Unwrapped *>&1 }).AddArgument($fetchParameters)
+        $spinner=Start-AzDOWatchSpinner -Fetch $fetch -QuitSignal $quitSignal -Quiet:(!$ShowProgress) -StatusText $StatusText -ToolbarPosition $ToolbarPosition -ToolbarZones $ToolbarZones -Theme $Theme
         if (-not $quitSignal.IsSet) { $records=$fetch.Invoke() }
     } catch {
         if (-not $quitSignal.IsSet) { throw }
@@ -808,14 +849,15 @@ function Write-AzDOWatchHeader {
         [string]$RefreshKeyDisplay,
         [string]$PositionText,
         [ValidateSet('Top','Bottom')][string]$ToolbarPosition='Bottom',
-        [hashtable]$ToolbarZones
+        [hashtable]$ToolbarZones,
+        [string]$Theme='Mocha'
     )
 
     $width=Get-AzDOConsoleWidth
     $height=[Console]::WindowHeight
     $remaining=[int][math]::Ceiling(($NextRefresh-(Get-Date)).TotalSeconds)
     $zones=Resolve-AzDOToolbarZones -InputObject $ToolbarZones
-    $frame=Format-AzDOWatchToolbar -Width ([math]::Max(1,$width-1)) -ToolbarZones $zones -LastRefresh $LastRefresh -RemainingSeconds $remaining -RefreshKeyDisplay $RefreshKeyDisplay -PositionText $PositionText
+    $frame=Format-AzDOWatchToolbar -Width ([math]::Max(1,$width-1)) -ToolbarZones $zones -LastRefresh $LastRefresh -RemainingSeconds $remaining -RefreshKeyDisplay $RefreshKeyDisplay -PositionText $PositionText -Theme $Theme
     try {
         [Console]::Write((Format-AzDOWatchToolbarDisplay -Frame $frame -Height $height -ToolbarPosition $ToolbarPosition))
     } catch {
@@ -856,6 +898,9 @@ function Invoke-AzDOWatch {
 
         [hashtable]$ToolbarZones,
 
+        [ValidateSet('Mocha','QuietSlate','LualineBlocks')]
+        [string]$Theme='Mocha',
+
         [Parameter(ParameterSetName='Direct')]
         [object[]]$Groups=@()
     )
@@ -885,11 +930,20 @@ function Invoke-AzDOWatch {
     $toolbarZonesValue=$null
 
     if ($PSCmdlet.ParameterSetName -ne 'Direct') {
-        $watchConfig=Get-AzDOObjectPropertyValue -InputObject (Read-AzDOConfig -ConfigPath $ConfigPath) -PropertyName 'watch'
+        $configuration=Read-AzDOConfig -ConfigPath $ConfigPath
+        $watchConfig=Get-AzDOObjectPropertyValue -InputObject $configuration -PropertyName 'watch'
+        if (-not $PSBoundParameters.ContainsKey('Theme')) {
+            $configuredTheme=Get-AzDOObjectPropertyValue -InputObject $configuration -PropertyName 'theme'
+            if ($null -ne $configuredTheme) {
+                if ($configuredTheme -isnot [string]) { throw 'theme must be Mocha, QuietSlate, or LualineBlocks.' }
+                $Theme=(Get-AzDOTheme -Name $configuredTheme).Name
+            }
+        }
 
         if ($null -ne $watchConfig) {
             $configuredSeconds=Get-AzDOObjectPropertyValue -InputObject $watchConfig -PropertyName 'refreshSeconds'
             $configuredKey=Get-AzDOObjectPropertyValue -InputObject $watchConfig -PropertyName 'refreshKey'
+            $configuredPosition=Get-AzDOObjectPropertyValue -InputObject $watchConfig -PropertyName 'toolbarPosition'
             $toolbarZonesValue=Get-AzDOObjectPropertyValue -InputObject $watchConfig -PropertyName 'toolbar'
 
             if ($null -ne $configuredSeconds) {
@@ -897,6 +951,12 @@ function Invoke-AzDOWatch {
             }
 
             if ($null -ne $configuredKey) { $refreshKeyValue=[string]$configuredKey }
+            if ($null -ne $configuredPosition -and -not $PSBoundParameters.ContainsKey('ToolbarPosition')) {
+                if ($configuredPosition -isnot [string] -or $configuredPosition -notin 'Top','Bottom') {
+                    throw 'watch.toolbarPosition must be Top or Bottom.'
+                }
+                $ToolbarPosition=$configuredPosition
+            }
         }
     }
 
@@ -914,6 +974,7 @@ function Invoke-AzDOWatch {
     foreach ($entry in $PSBoundParameters.GetEnumerator()) {
         if ($entry.Key -notin 'RefreshSeconds','RefreshKey','ToolbarPosition','ToolbarZones') { $pullParameters[$entry.Key]=$entry.Value }
     }
+    $pullParameters.Theme=$Theme
 
     if ($PSCmdlet.ParameterSetName -eq 'ConfigPath') { $pullParameters.ConfigPath=$ConfigPath }
 
@@ -942,7 +1003,7 @@ function Invoke-AzDOWatch {
 
         [Console]::Write("$esc[?1049h$esc[2J$esc[H")
         $alternateScreen=$true
-        $snapshot=Get-AzDOWatchSnapshot -PullParameters $pullParameters -ShowProgress -StatusText 'Loading...' -ToolbarPosition $ToolbarPosition -ToolbarZones $toolbarZonesValue
+        $snapshot=Get-AzDOWatchSnapshot -PullParameters $pullParameters -ShowProgress -StatusText 'Loading...' -ToolbarPosition $ToolbarPosition -ToolbarZones $toolbarZonesValue -Theme $Theme
         if ($null -eq $snapshot) { return }
         $nextRefresh=$snapshot.LastRefresh.AddSeconds($refreshSecondsValue)
         $pending=$null
@@ -955,7 +1016,7 @@ function Invoke-AzDOWatch {
 
         while ($true) {
             if ($manualRefresh -or (Get-Date) -ge $nextRefresh) {
-                $incoming=Get-AzDOWatchSnapshot -PullParameters $pullParameters -ShowProgress -ToolbarPosition $ToolbarPosition -ToolbarZones $toolbarZonesValue
+                $incoming=Get-AzDOWatchSnapshot -PullParameters $pullParameters -ShowProgress -ToolbarPosition $ToolbarPosition -ToolbarZones $toolbarZonesValue -Theme $Theme
                 if ($null -eq $incoming) { return }
                 $nextRefresh=$incoming.LastRefresh.AddSeconds($refreshSecondsValue)
                 if ($manualRefresh -or $offset -eq 0) {
@@ -974,7 +1035,7 @@ function Invoke-AzDOWatch {
             if ($width -ne $previousWidth -or $height -ne $previousHeight) {
                 if ($width -ne $previousWidth) {
                     $anchor=if ($rows.Count -gt 0) { $rows[$offset] } else { $null }
-                    $rows=@(ConvertTo-AzDOWatchLines -Output $snapshot.Output -Width ([math]::Max(1,$width-1)))
+                    $rows=@(ConvertTo-AzDOWatchLines -Output $snapshot.Output -Width ([math]::Max(1,$width-1)) -Theme $Theme)
                     if ($null -ne $anchor) {
                         $offset=Get-AzDOWatchAnchorOffset -Rows $rows -SourceLine $anchor.SourceLine -CharacterOffset $anchor.CharacterOffset
                     }
@@ -1001,7 +1062,7 @@ function Invoke-AzDOWatch {
                 $notice=@(ConvertTo-AzDOWatchLines -Output @('Enlarge window to view PRs; q: quit') -Width ([math]::Max(1,$width-1)))
                 [Console]::Write("$esc[$($layout.ToolbarRow+1);1H$($notice[0].Text)$esc[0K")
             } else {
-                Write-AzDOWatchHeader -LastRefresh $snapshot.LastRefresh -NextRefresh $nextRefresh -RefreshKeyDisplay $refreshKeyValue -PositionText $position -ToolbarPosition $ToolbarPosition -ToolbarZones $toolbarZonesValue
+                Write-AzDOWatchHeader -LastRefresh $snapshot.LastRefresh -NextRefresh $nextRefresh -RefreshKeyDisplay $refreshKeyValue -PositionText $position -ToolbarPosition $ToolbarPosition -ToolbarZones $toolbarZonesValue -Theme $Theme
             }
 
             while ($null -ne ($key=Read-AzDOWatchKey)) {
@@ -1552,14 +1613,29 @@ function Get-AzDOPulls {
         [Parameter(ParameterSetName='Direct')]
         [object[]]$Groups=@(),
 
-        [switch]$Unwrapped
+        [switch]$Unwrapped,
+
+        [ValidateSet('Mocha','QuietSlate','LualineBlocks')]
+        [string]$Theme='Mocha'
     )
 
     if ($PSCmdlet.ParameterSetName -eq 'ConfigPath' -and [string]::IsNullOrWhiteSpace($ConfigPath)) {
         $ConfigPath = $script:ConfigPath
     }
 
-    $configs=Get-AzDOConfigCollection -ConfigPath $ConfigPath -Org $Org -Pat $Pat -Groups $Groups -IsDirect ($PSCmdlet.ParameterSetName -eq 'Direct')
+    $configParameters=@{ConfigPath=$ConfigPath;Org=$Org;Pat=$Pat;Groups=$Groups;IsDirect=($PSCmdlet.ParameterSetName -eq 'Direct')}
+    if ($PSCmdlet.ParameterSetName -eq 'ConfigPath') {
+        $configuration=Read-AzDOConfig -ConfigPath $ConfigPath
+        $configParameters.Configuration=$configuration
+        if (-not $PSBoundParameters.ContainsKey('Theme')) {
+            $configuredTheme=Get-AzDOObjectPropertyValue -InputObject $configuration -PropertyName 'theme'
+            if ($null -ne $configuredTheme) {
+                if ($configuredTheme -isnot [string]) { throw 'theme must be Mocha, QuietSlate, or LualineBlocks.' }
+                $Theme=(Get-AzDOTheme -Name $configuredTheme).Name
+            }
+        }
+    }
+    $configs=Get-AzDOConfigCollection @configParameters
     $allResults=[System.Collections.Generic.List[object]]::new()
     $discovered=@{}
     $discoverLabel=if ($PSCmdlet.ParameterSetName -eq 'ConfigPath') {'Projects added to config'} else {'Projects discovered for config'}
@@ -1716,10 +1792,10 @@ function Get-AzDOPulls {
 
         if ($sectionRecords.Count -eq 0) { continue }
 
-        Write-Output (Format-AzDOOutput -Section $section)
+        Write-Output (Format-AzDOOutput -Section $section -Theme $Theme)
 
         foreach ($record in $sectionRecords) {
-            Write-Output (Format-AzDOOutput -Record $record -Unwrapped:$Unwrapped)
+            Write-Output (Format-AzDOOutput -Record $record -Unwrapped:$Unwrapped -Theme $Theme)
         }
     }
 }

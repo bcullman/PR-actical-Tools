@@ -1,6 +1,9 @@
+theme: Mocha
+
 watch:
   refreshSeconds: 600
   refreshKey: r
+  toolbarPosition: Bottom
   toolbar:
     left: [Name, Updated, Next, Status]
     center: []

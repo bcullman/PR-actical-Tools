@@ -149,24 +149,53 @@ Describe 'Toolbar zones' {
         { Resolve-AzDOToolbarZones -InputObject @{Left=@();Center=@();Right=@()} } | Should -Throw '*at least one*'
     }
 
-    It 'reads configured zones and allows a command-line override (<Override>)' -ForEach @(
+    It 'reads configured zones and position and allows command-line overrides (<Override>)' -ForEach @(
         @{Override=$false}
         @{Override=$true}
     ) -Skip:([Console]::IsInputRedirected -or [Console]::IsOutputRedirected) {
-        Mock Read-AzDOConfig { [pscustomobject]@{watch=[pscustomobject]@{toolbar=[pscustomobject]@{left=@('Quit');center=@('Status');right=@('Name')}}} }
+        Mock Read-AzDOConfig { [pscustomobject]@{watch=[pscustomobject]@{toolbarPosition='Top';toolbar=[pscustomobject]@{left=@('Quit');center=@('Status');right=@('Name')}}} }
         Mock Get-AzDOPulls { 'Synthetic content' }
         Mock Start-AzDOWatchSpinner {}
         Mock Write-AzDOWatchHeader {}
         Mock Read-AzDOWatchKey { [ConsoleKeyInfo]::new('q',[ConsoleKey]::Q,$false,$false,$false) }
         $parameters=@{ConfigPath='unused.yml'}
-        if ($Override) { $parameters.ToolbarZones=@{Left=@('Name');Center=@('Status');Right=@('Quit')} }
+        if ($Override) {
+            $parameters.ToolbarZones=@{Left=@('Name');Center=@('Status');Right=@('Quit')}
+            $parameters.ToolbarPosition='Bottom'
+        }
         Invoke-AzDOWatch @parameters
         Should -Invoke Start-AzDOWatchSpinner -Times 1 -ParameterFilter {
-            $ToolbarZones.Left[0] -eq $(if ($Override) { 'Name' } else { 'Quit' })
+            $ToolbarZones.Left[0] -eq $(if ($Override) { 'Name' } else { 'Quit' }) -and
+            $ToolbarPosition -eq $(if ($Override) { 'Bottom' } else { 'Top' })
         }
         Should -Invoke Write-AzDOWatchHeader -Times 1 -ParameterFilter {
-            $ToolbarZones.Right[0] -eq $(if ($Override) { 'Quit' } else { 'Name' })
+            $ToolbarZones.Right[0] -eq $(if ($Override) { 'Quit' } else { 'Name' }) -and
+            $ToolbarPosition -eq $(if ($Override) { 'Bottom' } else { 'Top' })
         }
         Should -Invoke Get-AzDOPulls -Times 1
+    }
+
+    It 'rejects invalid configured positions before display or retrieval (<ConfiguredPosition>)' -ForEach @(
+        @{ConfiguredPosition='Side'}
+        @{ConfiguredPosition=1}
+        @{ConfiguredPosition=''}
+    ) -Skip:([Console]::IsInputRedirected -or [Console]::IsOutputRedirected) {
+        Mock Read-AzDOConfig { [pscustomobject]@{watch=[pscustomobject]@{toolbarPosition=$ConfiguredPosition}} }
+        Mock Start-AzDOWatchSpinner {}
+        Mock Get-AzDOPulls { throw 'Unexpected fetch' }
+        { Invoke-AzDOWatch -ConfigPath 'unused.yml' } | Should -Throw '*watch.toolbarPosition*'
+        Should -Invoke Start-AzDOWatchSpinner -Times 0
+        Should -Invoke Get-AzDOPulls -Times 0
+    }
+
+    It 'lets an explicit toolbar position override invalid YAML' -Skip:([Console]::IsInputRedirected -or [Console]::IsOutputRedirected) {
+        Mock Read-AzDOConfig { [pscustomobject]@{watch=[pscustomobject]@{toolbarPosition='Side'}} }
+        Mock Get-AzDOPulls { 'Synthetic content' }
+        Mock Start-AzDOWatchSpinner {}
+        Mock Write-AzDOWatchHeader {}
+        Mock Read-AzDOWatchKey { [ConsoleKeyInfo]::new('q',[ConsoleKey]::Q,$false,$false,$false) }
+        Invoke-AzDOWatch -ConfigPath 'unused.yml' -ToolbarPosition Bottom
+        Should -Invoke Start-AzDOWatchSpinner -Times 1 -ParameterFilter { $ToolbarPosition -eq 'Bottom' }
+        Should -Invoke Write-AzDOWatchHeader -Times 1 -ParameterFilter { $ToolbarPosition -eq 'Bottom' }
     }
 }

@@ -40,6 +40,9 @@ param(
     [ValidateSet('Top', 'Bottom')]
     [string]$ToolbarPosition = 'Bottom',
 
+    [ValidateSet('Mocha','QuietSlate','LualineBlocks')]
+    [string]$Theme = 'Mocha',
+
     [switch]$LongLines,
 
     [switch]$Unicode,
@@ -118,17 +121,17 @@ function Invoke-PRospectorScrollback {
     $probeState=[pscustomobject]@{ SnapshotReady=$false; Result=$null }
 
     function Get-AzDOPulls {
-        param([string]$Org, [switch]$Unwrapped)
+        param([string]$Org, [switch]$Unwrapped, [string]$Theme='Mocha')
 
         foreach ($section in 'Created','ReviewRequested') {
             $records=@($fixtureRecords | Where-Object View -EQ $section | Sort-Object CreationDate -Descending)
 
             if ($records.Count -eq 0) { continue }
 
-            Format-AzDOOutput -Section $section
+            Format-AzDOOutput -Section $section -Theme $Theme
 
             foreach ($record in $records) {
-                Format-AzDOOutput -Record $record -Unwrapped:$Unwrapped
+                Format-AzDOOutput -Record $record -Unwrapped:$Unwrapped -Theme $Theme
             }
         }
 
@@ -140,7 +143,7 @@ function Invoke-PRospectorScrollback {
     function Read-AzDOConfig { throw 'The scrollback harness must not read local configuration.' }
 
     if ($Options.RenderOnly) {
-        Get-AzDOPulls -Org 'example-org'
+        Get-AzDOPulls -Org 'example-org' -Theme $Options.Theme
         return
     }
 
@@ -148,7 +151,7 @@ function Invoke-PRospectorScrollback {
         $originalHeader=${function:Write-AzDOWatchHeader}
 
         function Write-AzDOWatchHeader {
-            param([datetime]$LastRefresh, [datetime]$NextRefresh, [string]$RefreshKeyDisplay, [string]$PositionText, [string]$ToolbarPosition='Bottom', [hashtable]$ToolbarZones)
+            param([datetime]$LastRefresh, [datetime]$NextRefresh, [string]$RefreshKeyDisplay, [string]$PositionText, [string]$ToolbarPosition='Bottom', [hashtable]$ToolbarZones, [string]$Theme='Mocha')
 
             if (-not $probeState.SnapshotReady) {
                 & $originalHeader @PSBoundParameters
@@ -162,6 +165,7 @@ function Invoke-PRospectorScrollback {
                 Width=[Console]::WindowWidth
                 Height=[Console]::WindowHeight
                 ToolbarPosition=$ToolbarPosition
+                Theme=$Theme
                 CreatedCount=$Options.CreatedCount
                 RequestedCount=$Options.RequestedCount
                 Before=$before
@@ -175,7 +179,7 @@ function Invoke-PRospectorScrollback {
 
     try {
         # Force fixture strings onto the console even when the caller captures the probe result.
-        Invoke-AzDOWatch -Org 'example-org' -RefreshSeconds $Options.RefreshSeconds -RefreshKey $Options.RefreshKey -ToolbarPosition $Options.ToolbarPosition | Out-Host
+        Invoke-AzDOWatch -Org 'example-org' -RefreshSeconds $Options.RefreshSeconds -RefreshKey $Options.RefreshKey -ToolbarPosition $Options.ToolbarPosition -Theme $Options.Theme | Out-Host
     } catch [OperationCanceledException] {
         if ($null -eq $probeState.Result -or $_.Exception.Message -ne 'Synthetic header probe completed.') {
             throw
@@ -192,6 +196,7 @@ if ($MyInvocation.InvocationName -ne '.') {
         RefreshSeconds=$RefreshSeconds
         RefreshKey=$RefreshKey
         ToolbarPosition=$ToolbarPosition
+        Theme=$Theme
         LongLines=$LongLines
         Unicode=$Unicode
         RenderOnly=$RenderOnly
