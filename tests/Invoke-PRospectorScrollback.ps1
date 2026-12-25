@@ -148,7 +148,7 @@ function Invoke-PRospectorScrollback {
         $originalHeader=${function:Write-AzDOWatchHeader}
 
         function Write-AzDOWatchHeader {
-            param([datetime]$LastRefresh, [datetime]$NextRefresh, [string]$RefreshKeyDisplay, [string]$PositionText, [string]$ToolbarPosition='Bottom')
+            param([datetime]$LastRefresh, [datetime]$NextRefresh, [string]$RefreshKeyDisplay, [string]$PositionText, [string]$ToolbarPosition='Bottom', [hashtable]$ToolbarZones)
 
             if (-not $probeState.SnapshotReady) {
                 & $originalHeader @PSBoundParameters

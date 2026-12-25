@@ -1,6 +1,10 @@
 watch:
   refreshSeconds: 600
   refreshKey: r
+  toolbar:
+    left: [Name, Updated, Next, Status]
+    center: []
+    right: [Position, Refresh, Quit]
 
 organizations:
   - name: org1
