@@ -10,9 +10,9 @@ BeforeAll {
 }
 
 Describe 'Credential-free PR-ospector scrollback reproducer' {
-    It 'renders all five CREATED and six REQUESTED entries using the existing formatter' {
+    It 'renders all five created PRs and six PRs to review using the existing formatter' {
         $text=Get-FixtureText
-        $text | Should -Match '(?s)CREATED.*REQUESTED'
+        $text | Should -Match '(?s)PRs CREATED BY ME.*PRs TO REVIEW'
         ([regex]::Matches($text,'\[#\d+\]')).Count | Should -Be 11
 
         foreach ($id in @(10001..10005)+@(20001..20006)) {
@@ -24,8 +24,8 @@ Describe 'Credential-free PR-ospector scrollback reproducer' {
     It 'omits empty sections and renders no records for an empty snapshot' {
         Get-FixtureText -Options @{CreatedCount=0; RequestedCount=0} | Should -BeNullOrEmpty
         $text=Get-FixtureText -Options @{CreatedCount=0; RequestedCount=1}
-        $text | Should -Not -Match 'CREATED'
-        $text | Should -Match 'REQUESTED'
+        $text | Should -Not -Match 'PRs CREATED BY ME'
+        $text | Should -Match 'PRs TO REVIEW'
         $text | Should -Match '\[#20001\]'
     }
 
